@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, sep } from 'node:path'
 import { assert, mockHost, mountWorker, test } from 'orca/testing'
 import type { OrcaWorkerApi } from 'orca/worker'
 import { createMcpHandler, defaultProxyCaller } from './mcp-server.mjs'
@@ -69,6 +69,9 @@ test('QR login stores credentials in secrets:own and inbound/outbound messaging 
             }
           }
           if (args[0] === 'bot' && args[1] === 'chats') {
+            if (args.includes('Missing Bot')) {
+              return { ok: true, data: { result: { chats: [] } } }
+            }
             return {
               ok: true,
               data: {
@@ -193,14 +196,23 @@ test('QR login stores credentials in secrets:own and inbound/outbound messaging 
     assert.ok(dispatchedCmds.some((c) => c[0] === 'agent' && c[1] === 'wait' && c.includes('req-wx-1')))
     assert.ok(dispatchedCmds.some((c) => c[0] === 'agent' && c[1] === 'read' && c.includes('orca_session_id:chat-home-1')))
     assert.ok(sentTexts.some((s) => s.text.includes('PR 已检查完毕，全部绿色。')))
+    assert.ok(
+      worker.posts.some(
+        (p: any) =>
+          p.event === 'wx.messages' &&
+          Array.isArray(p.payload?.added) &&
+          p.payload.added.some((m: any) => String(m?.text || '').includes('PR 已检查完毕，全部绿色。')),
+      ),
+    )
 
-    // Manual dispatch to remote paired server bot includes --environment <server>
+    // Manual dispatch to remote paired server bot includes --environment <server> and omits undefined error key
     const remoteDisp: any = await worker.request('wx.dispatchToOrca', {
       mode: 'bot',
       targetBot: 'Remote Bot',
       text: '检查远端构建',
     })
     assert.equal(remoteDisp.ok, true)
+    assert.equal('error' in remoteDisp, false)
     assert.ok(
       dispatchedCmds.some(
         (c) => c[0] === 'agent' && c[1] === 'send' && c.includes('--environment') && c.includes('mac-mini'),
@@ -211,6 +223,23 @@ test('QR login stores credentials in secrets:own and inbound/outbound messaging 
     const sendRes: any = await worker.request('wx.send', { text: '收到，已经处理完了' })
     assert.equal(sendRes.ok, true)
     assert.ok(sentTexts.some((s) => s.text === '收到，已经处理完了' && s.contextToken === 'ctx-abc'))
+
+    // 3b. Auto-route failure sends an explicit error notice back to Weixin instead of failing silently
+    await worker.request('wx.setAutoRoute', { enabled: true, targetBot: 'Missing Bot' })
+    await worker.request('wx._ingestForTest', {
+      rawMsgs: [
+        {
+          message_id: 1002,
+          from_user_id: 'user-owner@im.wechat',
+          message_type: 1,
+          context_token: 'ctx-fail',
+          create_time_ms: Date.now(),
+          item_list: [{ type: 1, text_item: { text: '测试转交失败提醒' } }],
+        },
+      ],
+    })
+    await new Promise((r) => setTimeout(r, 80))
+    assert.ok(sentTexts.some((s) => s.text.includes('自动转交给 Orca Bot「Missing Bot」失败')))
 
     // 4. Authenticated loopback MCP proxy works with valid token and rejects unauthorized calls
     await new Promise((r) => setTimeout(r, 50))
@@ -244,7 +273,7 @@ test('security boundaries: download path confines to ~/Downloads/Weixin and open
   const dlDir = await mkdtemp(join(tmpdir(), 'wx-sec-test-'))
   try {
     const okDest = await resolveSafeWeixinDownloadPath('photo.png', dlDir)
-    assert.ok(okDest.endsWith('/photo.png'))
+    assert.ok(okDest.endsWith(`${sep}photo.png`))
 
     await assert.rejects(() => resolveSafeWeixinDownloadPath('../.zshrc', dlDir))
     await assert.rejects(() => resolveSafeWeixinDownloadPath('/etc/passwd', dlDir))

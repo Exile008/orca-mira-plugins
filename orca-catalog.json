@@ -611,6 +611,63 @@
       ],
       "releases": [
         {
+          "version": "0.1.2",
+          "commit": "f057af7322fe92c84a20ae856c54f04a9e30460f",
+          "contentHash": "566384b0087ab2627a5dba2eac4b7e56aed5d14e81767fb9c821c205e7406acb",
+          "execution": "trusted-worker",
+          "minimumOrca": "1.4.291",
+          "name": "Weixin Bot (Unofficial)",
+          "contributes": [
+            {
+              "kind": "panels",
+              "name": "Weixin Bot (Unofficial)"
+            },
+            {
+              "kind": "commands",
+              "name": "打开微信 Bot 面板 (非官方)"
+            },
+            {
+              "kind": "keybindings",
+              "name": "Mod+Alt+W",
+              "detail": "weixin-bot.openPanel"
+            },
+            {
+              "kind": "customEditors",
+              "name": "微信 Bot 工作台 (非官方)",
+              "detail": ".wxchat"
+            },
+            {
+              "kind": "newFiles",
+              "name": "微信 Bot 工作台 (非官方)",
+              "detail": ".wxchat"
+            },
+            {
+              "kind": "statusBarItems",
+              "name": "微信 Bot (非官方)"
+            },
+            {
+              "kind": "mcpServers",
+              "name": "weixin-bot",
+              "detail": "node -e Promise.all([import('node:fs'),import('node:os'),import('node:path'),import('node:url')]).then(async([fs,os,path,url])=>{const h=os.homedir(),c=[];try{…"
+            }
+          ],
+          "capabilities": [
+            "storage:own",
+            "secrets:own",
+            "workspace:read",
+            "agent:read",
+            "terminal:send",
+            "agent:launch",
+            "notifications:show"
+          ],
+          "fileTypes": [
+            "wxchat"
+          ],
+          "editorFileTypes": [
+            "wxchat"
+          ]
+        },
+        {
           "version": "0.1.1",
           "commit": "ad56e7423087ee156770a8aab697c67dab3be8b8",
           "contentHash": "8931010990a7d8c1fec4500cdee574bd0718a4be4c5925a7c25134581c1ea831",

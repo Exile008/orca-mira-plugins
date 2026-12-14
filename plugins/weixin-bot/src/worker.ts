@@ -455,13 +455,21 @@ export function registerWorkerHandlers(orca: OrcaWorkerApi, options: WeixinWorke
         curPeer.lastText = outMsg.text.slice(0, 80)
         curPeer.lastAt = outMsg.createdAt
       }
-      await persistHistory()
-      pushToPanels('wx.newMessages', { peerId: msg.peerId, messages: [outMsg] })
+      await persistState()
+      orca.panels.post('wx.messages', { peers: getSortedPeers(), activePeerId, added: [outMsg] })
     } catch {}
   }
 
   async function handleAutoRouteIfEnabled(msg: WeixinChatMessage, client: any): Promise<void> {
     if (!autoRoute.enabled || !autoRoute.targetBot || !msg.text.trim()) return
+    const sendFailureNotice = async (reason: string) => {
+      const text = `⚠️ 自动转交给 Orca Bot「${autoRoute.targetBot}」失败：${reason}`
+      await client.sendText({
+        toUserId: msg.peerId,
+        text,
+        contextToken: msg.contextToken,
+      }).catch(() => {})
+    }
     try {
       await client.sendTyping?.({ toUserId: msg.fromUserId || msg.peerId, contextToken: msg.contextToken, status: 1 })
       const prompt = `[来自手机微信消息]\n${msg.text}`
@@ -477,8 +485,12 @@ export function registerWorkerHandlers(orca: OrcaWorkerApi, options: WeixinWorke
         if (res.chatId && res.requestId) {
           void waitAndRelayBotReply(msg, client, res.chatId, res.requestId, res.server, dispatchedAt)
         }
+      } else {
+        await sendFailureNotice(res.error || '未知错误')
       }
-    } catch {}
+    } catch (err: any) {
+      await sendFailureNotice(String(err?.message || err || '内部异常'))
+    }
   }
 
   async function processInboundRawMessages(rawMsgs: any[], client: any): Promise<WeixinChatMessage[]> {
@@ -1114,7 +1126,7 @@ export function registerWorkerHandlers(orca: OrcaWorkerApi, options: WeixinWorke
         `以下是手机微信发来的指令，请处理：\n\n${clean}`,
         targetServer ? String(targetServer) : undefined,
       )
-      return { ok: res.ok, error: res.ok ? undefined : res.error || '派发失败' }
+      return res.ok ? { ok: true } : { ok: false, error: res.error || '派发失败' }
     }
     if (workspacePath) {
       const res = await orcaCli(
@@ -1134,7 +1146,7 @@ export function registerWorkerHandlers(orca: OrcaWorkerApi, options: WeixinWorke
         ],
         20000
       )
-      return { ok: res.ok, error: res.ok ? undefined : res.code || '启动工作区对话失败' }
+      return res.ok ? { ok: true } : { ok: false, error: res.code || '启动工作区对话失败' }
     }
     return { ok: false, error: '请选择目标 Bot 或工作区' }
   })
