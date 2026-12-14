@@ -612,8 +612,8 @@
       "releases": [
         {
           "version": "0.1.2",
-          "commit": "f057af7322fe92c84a20ae856c54f04a9e30460f",
-          "contentHash": "566384b0087ab2627a5dba2eac4b7e56aed5d14e81767fb9c821c205e7406acb",
+          "commit": "34c8df126dc4193a0ba1c1e65c50009d0770c865",
+          "contentHash": "9c9f8fa3bf1a3679a30fbafb7d73e36fa50ba85851d97eff06776da40fc90c12",
           "execution": "trusted-worker",
           "minimumOrca": "1.4.291",
           "name": "Weixin Bot (Unofficial)",
