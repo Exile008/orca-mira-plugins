@@ -5,6 +5,7 @@ import { chmod, mkdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/p
 import { createServer, type Server } from 'node:http'
 import { homedir, tmpdir } from 'node:os'
 import { basename, dirname, extname, join, resolve, sep } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import type { OrcaWorkerApi } from 'orca/worker'
@@ -161,7 +162,10 @@ export function registerWorkerHandlers(orca: OrcaWorkerApi, options: WeixinWorke
   const downloadDir = options.downloadDir ?? SAFE_DOWNLOAD_DIR
 
   let stopped = false
-  let pollRunning = false
+  let receiver: AbortController | null = null
+  let pollState: 'idle' | 'starting' | 'polling' | 'processing' | 'retrying' | 'expired' = 'idle'
+  let pollAttempts = 0
+  let sessionVersion = 0
   let activeLoginSession: {
     cancelled: boolean
     qrcode: string
@@ -181,7 +185,7 @@ export function registerWorkerHandlers(orca: OrcaWorkerApi, options: WeixinWorke
   let activePeerId: string | null = null
   let notifyOnMessage = true
   let autoRoute: WeixinAutoRouteConfig = { enabled: false, targetBot: '' }
-  let stateLoaded = false
+  let stateReady: Promise<void> | undefined
 
   if (options.writeMcpPointer !== false) {
     void (async () => {
@@ -209,10 +213,12 @@ export function registerWorkerHandlers(orca: OrcaWorkerApi, options: WeixinWorke
     return `local${PLUGIN_ID_SUFFIX}`
   }
 
-  async function loadCreds(): Promise<WeixinCredentials | null> {
+  async function loadCreds(retryOnError = false): Promise<WeixinCredentials | null> {
     if (activeCreds) return activeCreds
+    const version = sessionVersion
     try {
       const res = await orca.host.call('secrets.get', { key: SECRET_KEY })
+      if (version !== sessionVersion || stopped) return activeCreds
       if (typeof res?.value === 'string' && res.value.trim()) {
         const parsed = JSON.parse(res.value) as WeixinCredentials
         if (parsed?.botToken) {
@@ -220,17 +226,21 @@ export function registerWorkerHandlers(orca: OrcaWorkerApi, options: WeixinWorke
           return parsed
         }
       }
-    } catch {}
+    } catch (error) {
+      if (retryOnError) throw error
+    }
     return null
   }
 
   async function saveCreds(creds: WeixinCredentials): Promise<void> {
+    stopLongPollLoop()
     activeCreds = creds
     activeClient = clientFactory(creds)
     await orca.host.call('secrets.set', { key: SECRET_KEY, value: JSON.stringify(creds) })
   }
 
   async function clearCreds(): Promise<void> {
+    stopLongPollLoop()
     if (activeClient?.notifyStop) {
       await activeClient.notifyStop().catch(() => {})
     }
@@ -239,25 +249,28 @@ export function registerWorkerHandlers(orca: OrcaWorkerApi, options: WeixinWorke
     await orca.host.call('secrets.delete', { key: SECRET_KEY }).catch(() => {})
   }
 
-  async function getClient(): Promise<any | null> {
+  async function getClient(retryOnError = false): Promise<any | null> {
     if (activeClient) return activeClient
-    const creds = await loadCreds()
+    const creds = await loadCreds(retryOnError)
     if (!creds) return null
-    activeClient = clientFactory(creds)
+    activeClient ??= clientFactory(creds)
     return activeClient
   }
 
-  async function loadState(): Promise<void> {
-    if (stateLoaded) return
-    stateLoaded = true
+  function loadState(): Promise<void> {
+    // Activation, RPC and the sidebar must all wait for the same saved cursor and history.
+    return stateReady ??= readState()
+  }
+
+  async function readState(): Promise<void> {
     try {
       const [pRes, mRes, bRes, aRes, nRes, rRes] = await Promise.all([
-        orca.host.call('storage.get', { key: STORAGE_PEERS_KEY }).catch(() => null),
-        orca.host.call('storage.get', { key: STORAGE_MSGS_KEY }).catch(() => null),
-        orca.host.call('storage.get', { key: STORAGE_SYNC_BUF_KEY }).catch(() => null),
-        orca.host.call('storage.get', { key: STORAGE_ACTIVE_PEER_KEY }).catch(() => null),
-        orca.host.call('storage.get', { key: STORAGE_NOTIFY_KEY }).catch(() => null),
-        orca.host.call('storage.get', { key: STORAGE_AUTOROUTE_KEY }).catch(() => null),
+        orca.host.call('storage.get', { key: STORAGE_PEERS_KEY }),
+        orca.host.call('storage.get', { key: STORAGE_MSGS_KEY }),
+        orca.host.call('storage.get', { key: STORAGE_SYNC_BUF_KEY }),
+        orca.host.call('storage.get', { key: STORAGE_ACTIVE_PEER_KEY }),
+        orca.host.call('storage.get', { key: STORAGE_NOTIFY_KEY }),
+        orca.host.call('storage.get', { key: STORAGE_AUTOROUTE_KEY }),
       ])
       if (Array.isArray(pRes?.value)) {
         for (const p of pRes.value as WeixinPeer[]) {
@@ -272,7 +285,10 @@ export function registerWorkerHandlers(orca: OrcaWorkerApi, options: WeixinWorke
         const rv = rRes.value as any
         autoRoute = { enabled: Boolean(rv.enabled), targetBot: String(rv.targetBot || '') }
       }
-    } catch {}
+    } catch (error) {
+      stateReady = undefined
+      throw error
+    }
   }
 
   async function persistState(): Promise<void> {
@@ -281,7 +297,6 @@ export function registerWorkerHandlers(orca: OrcaWorkerApi, options: WeixinWorke
     await Promise.all([
       orca.host.call('storage.set', { key: STORAGE_PEERS_KEY, value: peerArr as any }).catch(() => {}),
       orca.host.call('storage.set', { key: STORAGE_MSGS_KEY, value: msgArr as any }).catch(() => {}),
-      orca.host.call('storage.set', { key: STORAGE_SYNC_BUF_KEY, value: syncBuf }).catch(() => {}),
       orca.host.call('storage.set', { key: STORAGE_ACTIVE_PEER_KEY, value: activePeerId || '' }).catch(() => {}),
     ])
   }
@@ -493,9 +508,10 @@ export function registerWorkerHandlers(orca: OrcaWorkerApi, options: WeixinWorke
     }
   }
 
-  async function processInboundRawMessages(rawMsgs: any[], client: any): Promise<WeixinChatMessage[]> {
+  async function processInboundRawMessages(rawMsgs: any[], client: any, signal?: AbortSignal): Promise<WeixinChatMessage[]> {
     const added: WeixinChatMessage[] = []
     for (const raw of rawMsgs) {
+      signal?.throwIfAborted()
       // Only process user messages (message_type === 1 or absent when from_user_id is present)
       if (raw?.message_type === 2) continue
       const norm = normalizeInboundMessage(raw)
@@ -504,13 +520,16 @@ export function registerWorkerHandlers(orca: OrcaWorkerApi, options: WeixinWorke
 
       // Download any inbound attachments into ~/Downloads/Weixin (best-effort)
       for (const att of norm.attachments) {
+        signal?.throwIfAborted()
         if (att.encryptQueryParam || att.fullUrl) {
           try {
             const buf = await client.downloadMedia({
               encryptQueryParam: att.encryptQueryParam,
               aesKeyBase64: att.aesKeyBase64,
               fullUrl: att.fullUrl,
+              signal,
             })
+            signal?.throwIfAborted()
             const safeDest = await resolveSafeWeixinDownloadPath(att.name, downloadDir)
             await writeFile(safeDest, buf)
             att.localPath = safeDest
@@ -519,6 +538,7 @@ export function registerWorkerHandlers(orca: OrcaWorkerApi, options: WeixinWorke
         }
       }
 
+      signal?.throwIfAborted()
       const chatMsg: WeixinChatMessage = {
         id: norm.id,
         direction: 'in',
@@ -566,47 +586,71 @@ export function registerWorkerHandlers(orca: OrcaWorkerApi, options: WeixinWorke
     return added
   }
 
+  function stopLongPollLoop(): void {
+    sessionVersion++
+    receiver?.abort()
+    receiver = null
+    pollState = 'idle'
+  }
+
   function startLongPollLoop(): void {
-    if (!enableBackgroundPoll || pollRunning || stopped) return
-    pollRunning = true
+    if (!enableBackgroundPoll || receiver || stopped) return
+    const controller = new AbortController()
+    receiver = controller
+    const { signal } = controller
+    pollState = 'starting'
     void (async () => {
       let backoffMs = 1500
-      try {
-        const initClient = await getClient()
-        if (initClient?.notifyStart) await initClient.notifyStart()
-      } catch {}
-      while (!stopped && pollRunning) {
-        const client = await getClient()
-        if (!client) {
-          pollRunning = false
-          break
-        }
+      let initialized = false
+      while (!signal.aborted) {
         try {
-          const resp = await client.getUpdates(syncBuf, 35000)
-          if (stopped) break
-          if (resp?.errcode === -14) {
-            // Session expired — notify UI cleanly and back off
+          await loadState()
+          signal.throwIfAborted()
+          const client = await getClient(true)
+          signal.throwIfAborted()
+          if (!client) return
+          if (!initialized) {
+            // The panel normally resolves remote bot names. Restore that mapping headlessly too.
+            if (autoRoute.enabled) await listOrcaTargets()
+            signal.throwIfAborted()
+            try { await client.notifyStart?.() } catch {}
+            initialized = true
+          }
+          signal.throwIfAborted()
+          pollState = 'polling'
+          pollAttempts++
+          const resp = await client.getUpdates(syncBuf, 35000, signal)
+          if (signal.aborted) return
+          if (resp?.errcode === -14 || resp?.ret === -14) {
+            pollState = 'expired'
             orca.panels.post('wx.status', { connected: false, error: '微信会话已过期，请重新扫码登录' })
-            pollRunning = false
-            break
+            return
           }
-          if (typeof resp?.get_updates_buf === 'string' && resp.get_updates_buf) {
-            syncBuf = resp.get_updates_buf
-          }
+          if (Number(resp?.ret) || Number(resp?.errcode)) throw new Error('getUpdates failed')
+          pollState = 'processing'
           if (Array.isArray(resp?.msgs) && resp.msgs.length > 0) {
-            await processInboundRawMessages(resp.msgs, client)
-          } else if (resp?.get_updates_buf) {
-            await orca.host.call('storage.set', { key: STORAGE_SYNC_BUF_KEY, value: syncBuf }).catch(() => {})
+            await processInboundRawMessages(resp.msgs, client, signal)
+          }
+          // Checkpoint after processing, including batches made entirely of replayed messages.
+          signal.throwIfAborted()
+          const next = resp?.get_updates_buf
+          if (typeof next === 'string' && next && next !== syncBuf) {
+            await orca.host.call('storage.set', { key: STORAGE_SYNC_BUF_KEY, value: next })
+            if (!signal.aborted) syncBuf = next
           }
           backoffMs = 1500
         } catch {
-          if (stopped) break
-          await new Promise((r) => setTimeout(r, backoffMs))
+          if (signal.aborted) return
+          pollState = 'retrying'
+          await delay(backoffMs, undefined, { signal }).catch(() => {})
           backoffMs = Math.min(backoffMs * 2, 15000)
         }
       }
-      pollRunning = false
-    })()
+    })().finally(() => {
+      if (receiver !== controller) return
+      receiver = null
+      if (pollState !== 'expired') pollState = 'idle'
+    })
   }
 
   // Authenticated loopback RPC proxy for MCP server & Mirasim bridge (keeps botToken inside secrets:own)
@@ -652,7 +696,9 @@ export function registerWorkerHandlers(orca: OrcaWorkerApi, options: WeixinWorke
           res.end(JSON.stringify({
             ok: true,
             result: {
-              connected: Boolean(creds),
+              connected: Boolean(creds) && pollState !== 'expired',
+              pollState,
+              pollAttempts,
               accountId: creds?.accountId || null,
               userId: creds?.userId || null,
               peers: getSortedPeers(),
@@ -671,7 +717,7 @@ export function registerWorkerHandlers(orca: OrcaWorkerApi, options: WeixinWorke
           res.end(JSON.stringify({
             ok: true,
             result: {
-              connected: Boolean(creds),
+              connected: Boolean(creds) && pollState !== 'expired',
               peerId: peerId || null,
               peers: getSortedPeers(),
               messages: filtered.slice(-limit),
@@ -786,10 +832,11 @@ export function registerWorkerHandlers(orca: OrcaWorkerApi, options: WeixinWorke
   }
 
   void startLocalProxy().catch(() => {})
+  startLongPollLoop()
 
   activeStopFns.push(async () => {
     stopped = true
-    pollRunning = false
+    stopLongPollLoop()
     if (activeLoginSession) activeLoginSession.cancelled = true
     if (activeClient?.notifyStop) await activeClient.notifyStop().catch(() => {})
     if (proxyServer) {
@@ -813,14 +860,13 @@ export function registerWorkerHandlers(orca: OrcaWorkerApi, options: WeixinWorke
   orca.panels.handle('wx.bootstrap', async (): Promise<WeixinBootstrapResult> => {
     await loadState()
     const [creds, targets] = await Promise.all([loadCreds(), listOrcaTargets()])
-    if (creds) startLongPollLoop()
     await refreshStatusBar()
     const peerList = getSortedPeers()
     if (!activePeerId && peerList.length) activePeerId = peerList[0].peerId
     if (!activePeerId && creds?.userId) activePeerId = creds.userId
     const visibleMsgs = activePeerId ? messages.filter((m) => m.peerId === activePeerId) : messages
     return {
-      connected: Boolean(creds),
+      connected: Boolean(creds) && pollState !== 'expired',
       accountId: creds?.accountId || null,
       userId: creds?.userId || null,
       peers: peerList,
@@ -941,7 +987,6 @@ export function registerWorkerHandlers(orca: OrcaWorkerApi, options: WeixinWorke
 
   orca.panels.handle('wx.logout', async () => {
     if (activeLoginSession) activeLoginSession.cancelled = true
-    pollRunning = false
     await clearCreds()
     await refreshStatusBar()
     return { ok: true }
