@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "weixin-bot",
   "name": "Weixin Bot (Unofficial)",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "非官方社区插件（与腾讯微信官方无隶属关系）| Unofficial community plugin (not affiliated with Tencent Weixin). 基于 MIT 开源 iLink Bot 协议，在 Orca 侧栏扫码登录实现手机微信与 Orca 双向对话、发图发文件、远程派发 Orca Bot 及内置 MCP 推送工具。",
   "author": {
     "name": "WoYun520",
