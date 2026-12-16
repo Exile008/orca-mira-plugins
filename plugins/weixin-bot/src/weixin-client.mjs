@@ -102,7 +102,7 @@ async function apiGetJson(baseUrl, endpoint, timeoutMs = 35000, fetchImpl = fetc
   }
 }
 
-async function apiPostJson(baseUrl, endpoint, payload, token, timeoutMs = 15000, fetchImpl = fetch) {
+async function apiPostJson(baseUrl, endpoint, payload, token, timeoutMs = 15000, fetchImpl = fetch, signal) {
   const url = new URL(endpoint, ensureTrailingSlash(baseUrl))
   const ctrl = new AbortController()
   const timer = setTimeout(() => ctrl.abort(), timeoutMs)
@@ -111,7 +111,7 @@ async function apiPostJson(baseUrl, endpoint, payload, token, timeoutMs = 15000,
       method: 'POST',
       headers: buildPostHeaders(token),
       body: JSON.stringify(payload),
-      signal: ctrl.signal,
+      signal: signal ? AbortSignal.any([signal, ctrl.signal]) : ctrl.signal,
     })
     const text = await res.text()
     if (!res.ok) throw new Error(`HTTP ${res.status}: ${text.slice(0, 200)}`)
@@ -161,7 +161,7 @@ export async function pollQrStatus({
   }
 }
 
-export function createWeixinClient(creds, { fetchImpl = fetch } = {}) {
+export function createWeixinClient(creds, { fetchImpl = fetch, mediaTimeoutMs = 60000 } = {}) {
   const baseUrl = String(creds?.baseUrl || DEFAULT_BASE_URL)
   const token = String(creds?.botToken || '').trim()
   const cdnBaseUrl = String(creds?.cdnBaseUrl || DEFAULT_CDN_BASE_URL)
@@ -171,7 +171,7 @@ export function createWeixinClient(creds, { fetchImpl = fetch } = {}) {
     baseUrl,
     cdnBaseUrl,
 
-    async getUpdates(getUpdatesBuf = '', timeoutMs = 35000) {
+    async getUpdates(getUpdatesBuf = '', timeoutMs = 35000, signal) {
       try {
         return await apiPostJson(
           baseUrl,
@@ -179,10 +179,11 @@ export function createWeixinClient(creds, { fetchImpl = fetch } = {}) {
           { get_updates_buf: getUpdatesBuf || '', base_info: buildBaseInfo() },
           token,
           timeoutMs,
-          fetchImpl
+          fetchImpl,
+          signal
         )
       } catch (err) {
-        if (err?.name === 'AbortError') {
+        if (!signal?.aborted && err?.name === 'AbortError') {
           return { ret: 0, msgs: [], get_updates_buf: getUpdatesBuf }
         }
         throw err
@@ -305,11 +306,13 @@ export function createWeixinClient(creds, { fetchImpl = fetch } = {}) {
       return { messageId: clientId, fileName, size: rawsize, kind: isImage ? 'image' : isVideo ? 'video' : 'file' }
     },
 
-    async downloadMedia({ encryptQueryParam, aesKeyBase64, fullUrl }) {
+    async downloadMedia({ encryptQueryParam, aesKeyBase64, fullUrl, signal }) {
       const url = fullUrl
         ? String(fullUrl)
         : `${cdnBaseUrl}/download?encrypted_query_param=${encodeURIComponent(encryptQueryParam)}`
-      const res = await fetchImpl(url)
+      // Bound both the headers and body: the receiver awaits each attachment.
+      const deadline = AbortSignal.timeout(mediaTimeoutMs)
+      const res = await fetchImpl(url, { signal: signal ? AbortSignal.any([signal, deadline]) : deadline })
       if (!res.ok) throw new Error(`微信 CDN 下载失败 (HTTP ${res.status})`)
       const raw = Buffer.from(await res.arrayBuffer())
       if (aesKeyBase64) {
