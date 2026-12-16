@@ -611,6 +611,63 @@
       ],
       "releases": [
         {
+          "version": "0.1.3",
+          "commit": "cb7fa5750ae649eb6d7863ee758b179fb5d9a9f8",
+          "contentHash": "71bcfe66f6f56620d774b80e908e786dc66d21bb78c277ceddf56b507c1dd730",
+          "execution": "trusted-worker",
+          "minimumOrca": "1.4.291",
+          "name": "Weixin Bot (Unofficial)",
+          "contributes": [
+            {
+              "kind": "panels",
+              "name": "Weixin Bot (Unofficial)"
+            },
+            {
+              "kind": "commands",
+              "name": "打开微信 Bot 面板 (非官方)"
+            },
+            {
+              "kind": "keybindings",
+              "name": "Mod+Alt+W",
+              "detail": "weixin-bot.openPanel"
+            },
+            {
+              "kind": "customEditors",
+              "name": "微信 Bot 工作台 (非官方)",
+              "detail": ".wxchat"
+            },
+            {
+              "kind": "newFiles",
+              "name": "微信 Bot 工作台 (非官方)",
+              "detail": ".wxchat"
+            },
+            {
+              "kind": "statusBarItems",
+              "name": "微信 Bot (非官方)"
+            },
+            {
+              "kind": "mcpServers",
+              "name": "weixin-bot",
+              "detail": "node -e Promise.all([import('node:fs'),import('node:os'),import('node:path'),import('node:url')]).then(async([fs,os,path,url])=>{const h=os.homedir(),c=[];try{…"
+            }
+          ],
+          "capabilities": [
+            "storage:own",
+            "secrets:own",
+            "workspace:read",
+            "agent:read",
+            "terminal:send",
+            "agent:launch",
+            "notifications:show"
+          ],
+          "fileTypes": [
+            "wxchat"
+          ],
+          "editorFileTypes": [
+            "wxchat"
+          ]
+        },
+        {
           "version": "0.1.2",
           "commit": "34c8df126dc4193a0ba1c1e65c50009d0770c865",
           "contentHash": "9c9f8fa3bf1a3679a30fbafb7d73e36fa50ba85851d97eff06776da40fc90c12",
