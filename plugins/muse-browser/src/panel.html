@@ -602,6 +602,21 @@
       gap: 6px;
     }
     .dispatch-row { display: flex; flex-wrap: wrap; gap: 5px; }
+    .dispatch-files { font-size: 11px; color: var(--muted-fg); }
+
+    /* Muse interactive cards: generated files and option pickers */
+    .attach-list, .choice-list { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+    .choice-btn {
+      border: 1px dashed var(--border);
+      background: var(--card);
+      color: var(--fg);
+      border-radius: 8px;
+      padding: 5px 9px;
+      font-size: 12px;
+      text-align: left;
+      cursor: pointer;
+    }
+    .choice-btn:hover { border-color: var(--muse-blue); }
 
     /* Streaming indicator */
     .thinking {
@@ -872,7 +887,7 @@
 
       function computeMessagesSig(list) {
         return (Array.isArray(list) ? list : [])
-          .map((m) => m.id + ':' + (m.content || '').length + ':' + (m.isStreaming ? 1 : 0) + ':' + (m.media ? m.media.length : 0) + ':' + (m.content || '').slice(-24))
+          .map((m) => m.id + ':' + (m.content || '').length + ':' + (m.isStreaming ? 1 : 0) + ':' + (m.media ? m.media.length : 0) + ':' + (m.attachments ? m.attachments.length : 0) + ':' + (m.choices ? m.choices.length : 0) + ':' + (m.content || '').slice(-24))
           .join('|');
       }
 
@@ -1277,9 +1292,17 @@
               t && (t.workspaceId || t.workspacePath)
                 ? '<button class="mini-btn" style="background:var(--primary);color:var(--primary-fg);border-color:var(--primary);" data-send-chat="' + idx + '">→ ' + esc(t.workspaceName || '当前项目') + ' 新对话</button>'
                 : '';
+            const attCount = Array.isArray(m.attachments) ? m.attachments.length : 0;
             dispatchHtml =
               '<div class="dispatch-panel">' +
               '<input class="search-input" id="dispatchNoteInput" placeholder="补充一句给 Orca 的要求（可留空）..." />' +
+              (attCount ? '<div class="dispatch-files">将连同 ' + attCount + ' 个 Muse 生成的文件一起派发（文本文件内容会直接附上）</div>' : '') +
+              (t && t.isRemote ? '<div class="dispatch-files">目标工作区在远程主机（' + esc(t.hostId || '') + '），将通过 Orca 主机接口启动 ' + esc(t.agent || 'agent') + '</div>' : '') +
+              (chatBtn && t && Array.isArray(t.agents) && t.agents.length
+                ? '<div class="dispatch-row"><span class="dispatch-files">新对话使用</span><select class="search-input" id="dispatchAgentSel" style="width:auto;padding:2px 6px;">' +
+                  t.agents.map((a) => '<option value="' + esc(a) + '"' + (a === t.agent ? ' selected' : '') + '>' + esc(a) + '</option>').join('') +
+                  '</select></div>'
+                : '') +
               '<div class="dispatch-row">' + (chatBtn || '') + termBtns + (!chatBtn && !termBtns ? '<span class="msg-time">未检测到活动工作区</span>' : '') + '</div>' +
               '</div>';
           }
@@ -1326,6 +1349,30 @@
                     '</div></div>'
                   );
                 })
+                .join('') +
+              '</div>';
+          }
+
+          const atts = Array.isArray(m.attachments) ? m.attachments : [];
+          if (atts.length) {
+            mediaHtml +=
+              '<div class="attach-list">' +
+              atts
+                .map((a) => {
+                  const icon = /markdown|text\//.test(a.mimeType || '') ? '📄' : '📎';
+                  const sizeTxt = formatSize(a.size);
+                  return '<button type="button" class="sandbox-pill" data-sandbox-path="' + esc(a.path) + '" data-sandbox-label="' + esc(a.label) + '">' +
+                    icon + ' ' + esc(a.label) + (sizeTxt ? ' · ' + esc(sizeTxt) : '') + '</button>';
+                })
+                .join('') +
+              '</div>';
+          }
+          const choices = Array.isArray(m.choices) ? m.choices : [];
+          if (choices.length) {
+            mediaHtml +=
+              '<div class="choice-list">' +
+              choices
+                .flatMap((c) => (c.options || []).map((o) => '<button type="button" class="choice-btn" data-choice="' + esc(o) + '" title="填入输入框，确认后发送">↩ ' + esc(o) + '</button>'))
                 .join('') +
               '</div>';
           }
@@ -1833,6 +1880,14 @@
       });
 
       el.messages.addEventListener('click', async (e) => {
+        const choiceBtn = e.target.closest('[data-choice]');
+        if (choiceBtn) {
+          el.composerInput.value = choiceBtn.getAttribute('data-choice') || '';
+          el.composerInput.dispatchEvent(new Event('input'));
+          el.composerInput.focus();
+          showToast('已填入输入框，确认后点发送');
+          return;
+        }
         const sbBtn = e.target.closest('[data-sandbox-path]');
         if (sbBtn) {
           void openSandboxPreview(sbBtn.getAttribute('data-sandbox-path'), sbBtn.getAttribute('data-sandbox-label'));
@@ -1915,16 +1970,20 @@
           const m = state.messages[idx];
           const note = document.getElementById('dispatchNoteInput')?.value || '';
           const t = state.dispatchTargets;
+          showToast('正在派发…');
           const r = await req('muse.dispatch', {
             text: m?.content || '',
             note,
             mode: 'chat',
             workspaceId: t?.workspaceId || undefined,
             workspacePath: t?.workspacePath || undefined,
-          }).catch(() => null);
+            attachments: m?.attachments || undefined,
+            agent: document.getElementById('dispatchAgentSel')?.value || undefined,
+          }, { timeoutMs: 90000 }).catch((err) => ({ ok: false, error: err?.message }));
+          if (t && r && r.ok && document.getElementById('dispatchAgentSel')) t.agent = document.getElementById('dispatchAgentSel').value;
           state.dispatchMsgIdx = null;
           renderMessages(false);
-          showToast(r && r.ok ? '已派发到当前项目新对话' : '派发失败');
+          showToast(r && r.ok ? '已派发到当前项目新对话' + (r.note ? '（' + r.note + '）' : '') : '派发失败' + (r && r.error ? '：' + r.error : ''));
           return;
         }
         const sendTerm = e.target.closest('[data-send-term]');
@@ -1932,15 +1991,18 @@
           const idx = Number(sendTerm.getAttribute('data-msg-idx'));
           const m = state.messages[idx];
           const note = document.getElementById('dispatchNoteInput')?.value || '';
+          const t = state.dispatchTargets;
           const r = await req('muse.dispatch', {
             text: m?.content || '',
             note,
             mode: 'terminal',
             terminalId: sendTerm.getAttribute('data-send-term'),
-          }).catch(() => null);
+            workspaceId: t?.workspaceId || undefined,
+            attachments: m?.attachments || undefined,
+          }, { timeoutMs: 90000 }).catch((err) => ({ ok: false, error: err?.message }));
           state.dispatchMsgIdx = null;
           renderMessages(false);
-          showToast(r && r.ok ? '已发送到选中终端' : '发送失败');
+          showToast(r && r.ok ? '已发送到选中终端' : '发送失败' + (r && r.error ? '：' + r.error : ''));
         }
       });
 

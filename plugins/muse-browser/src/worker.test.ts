@@ -90,10 +90,10 @@ function createFakeBridge(): MuseBridge {
       await writeFile(destPath, sample)
       return { ok: true, size: sample.length, mimeType: 'video/mp4' }
     },
-    async readSandboxFile({ sandboxPath, destPath }) {
+    async readSandboxFile({ sandboxPath, destPath, wantText }) {
       const body = `# Prompt for ${sandboxPath}\n详细提示词正文`
       await writeFile(destPath, body, 'utf8')
-      return { ok: true, size: Buffer.byteLength(body, 'utf8'), resolvedPath: sandboxPath }
+      return { ok: true, size: Buffer.byteLength(body, 'utf8'), resolvedPath: sandboxPath, ...(wantText ? { text: body } : {}) }
     },
     async sendMessage({ sessionId, newChat, text, onProgress }) {
       const targetId = newChat ? 'sess-new-1' : (sessionId || 'sess-main')
@@ -376,4 +376,54 @@ test('muse.openMediaSystem opens only whitelisted media and reveals or refuses e
   assert.equal(missing.ok, false)
   assert.ok(missing.reason)
   rmSync(dir, { recursive: true, force: true })
+})
+
+test('muse.dispatch to a workspace on a remote host uses the host API and inlines Muse files', async () => {
+  const cliCalls: string[][] = []
+  const orcaCli: OrcaCliRunner = async (args) => {
+    cliCalls.push(args)
+    return { ok: true, data: { ok: true } }
+  }
+  const host = mockHost({
+    results: {
+      'statusBar.update': { ok: true },
+      'workspace.readContext': { workspaceId: 'ws-r', branch: 'main', displayName: 'Box', terminals: [] },
+      'workspace.list': { workspaces: [{ id: 'ws-r', kind: 'worktree', name: 'Box', path: '/home/me/app', branch: 'main', hostId: 'ssh:box' }], truncated: false },
+      'agents.list': { agents: [] },
+      'agent.launch': { terminalId: 't-remote' },
+    },
+  })
+  const dl = mkdtempSync(join(process.env.TMPDIR || tmpdir(), 'muse-dl-'))
+  try {
+    const mod = {
+      default(orca: OrcaWorkerApi) {
+        registerWorkerHandlers(orca, { bridge: createFakeBridge(), orcaCli, writeMcpPointer: false, configDir: TEST_CONFIG_DIR, downloadDir: dl })
+      },
+    }
+    const worker = await mountWorker(mod, { host })
+    const targets: any = await worker.request('muse.targets', {})
+    assert.equal(targets.isRemote, true, JSON.stringify(targets))
+    assert.equal(targets.hostId, 'ssh:box')
+
+    const res: any = await worker.request('muse.dispatch', {
+      text: '方案见附件',
+      mode: 'chat',
+      workspaceId: 'ws-r',
+      workspacePath: '/home/me/app',
+      agent: 'codex',
+      attachments: [{ kind: 'file', label: '补齐方案', name: 'plan.md', path: 'sandbox://workspace/p/plan.md', mimeType: 'text/markdown' }],
+    })
+    assert.equal(res.ok, true, JSON.stringify(res))
+    assert.equal(cliCalls.some((c) => c[0] === 'agent'), false, 'the local CLI is not used for a remote workspace')
+    const launch = host.callsOf('agent.launch')
+    assert.equal(launch.length, 1)
+    const params: any = (launch[0] as any).params ?? launch[0]
+    assert.equal(params.workspaceId, 'ws-r')
+    assert.equal(params.agent, 'codex')
+    assert.match(params.prompt, /方案见附件/)
+    assert.match(params.prompt, /# Prompt for sandbox:\/\/workspace\/p\/plan\.md/, 'the Markdown file is inlined')
+    assert.ok(params.prompt.length <= 4096)
+  } finally {
+    rmSync(dl, { recursive: true, force: true })
+  }
 })

@@ -36,6 +36,19 @@ export interface MuseMessage {
   media?: MuseMediaItem[]
   files?: { name: string; path?: string }[]
   imagesCount?: number
+  /** Files Muse produced in an interactive card (a .md report, a .pdf...): sandbox:// paths. */
+  attachments?: MuseAttachment[]
+  /** Option-picker cards: the replies Muse offers. */
+  choices?: { widgetId: string; kind: string; options: string[] }[]
+}
+
+export interface MuseAttachment {
+  kind: 'file'
+  label: string
+  name: string
+  path: string
+  mimeType: string
+  size?: number
 }
 
 export interface MuseBootstrapResult {
@@ -87,6 +100,12 @@ export interface OrcaDispatchTargets {
   workspaceId: string | null
   workspaceName: string | null
   workspacePath: string | null
+  /** `local`, `ssh:…` or `runtime:…` (a paired Orca server). */
+  hostId?: string | null
+  isRemote?: boolean
+  /** Agent a new chat is launched with, and the ones on offer. */
+  agent?: string
+  agents?: string[]
   terminals: { id: string; title: string; agent: string }[]
 }
 
@@ -209,8 +228,10 @@ declare module 'orca' {
         terminalId?: string
         workspaceId?: string
         workspacePath?: string
+        attachments?: MuseAttachment[]
+        agent?: string
       }
-      output: { ok: boolean }
+      output: { ok: boolean; note?: string; error?: string }
     }
   }
 

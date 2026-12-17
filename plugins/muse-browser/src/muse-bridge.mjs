@@ -14,12 +14,57 @@ const MUSE_ORIGIN_EXACT = (() => {
   }
 })()
 
-export function cleanMuseText(raw) {
+// widgetTexts: widgetId -> the text that stands in for that card (options as
+// a list, a file card as its name). Unknown widgets keep a short marker.
+export function cleanMuseText(raw, widgetTexts = null) {
   if (!raw) return ''
   return String(raw)
-    .replace(/\[\[hatch_widget:[^\]]+\]\]/g, '\n[Muse 交互卡片]\n')
+    .replace(/\[\[hatch_widget:([^\]]+)\]\]/g, (_, id) => {
+      const t = widgetTexts && widgetTexts[id]
+      return t ? '\n' + t + '\n' : '\n[Muse 交互卡片]\n'
+    })
     .replace(/\n{3,}/g, '\n\n')
     .trim()
+}
+
+const MIME_BY_EXT = { md: 'text/markdown', markdown: 'text/markdown', txt: 'text/plain', json: 'application/json', csv: 'text/csv', html: 'text/html', pdf: 'application/pdf' }
+
+// Muse's interactive cards: `widgets` (option pickers and the like) and file
+// presentations (a .md report, a .pdf...). Returns the text each card stands
+// for, the choices to offer as buttons, and the file attachments.
+export function extractWidgets(m) {
+  const texts = {}
+  const choices = []
+  const attachments = []
+  const seen = new Set()
+  for (const w of Array.isArray(m?.widgets) ? m.widgets : []) {
+    if (!w || typeof w !== 'object') continue
+    const id = String(w.widgetId || '')
+    const options = Array.isArray(w.data?.options) ? w.data.options.map((o) => String(typeof o === 'string' ? o : o?.label || o?.text || '')).filter(Boolean) : []
+    if (options.length) {
+      choices.push({ widgetId: id, kind: String(w.kind || 'option'), options })
+      if (id) texts[id] = '**可选回复：**\n' + options.map((o) => '- ' + o).join('\n')
+    } else if (id && w.displayText) {
+      texts[id] = `[Muse 交互卡片：${String(w.displayText).slice(0, 200)}]`
+    }
+  }
+  for (const p of Array.isArray(m?.presentations) ? m.presentations : []) {
+    const f = p?.data?.file
+    if (!f || typeof f !== 'object' || f.missing || !f.path) continue
+    const path = String(f.path)
+    if (seen.has(path)) continue
+    seen.add(path)
+    const name = basename(path.replace(/^sandbox:\/\//i, ''))
+    const ext = (name.split('.').pop() || '').toLowerCase()
+    const mimeType = String(f.mime || MIME_BY_EXT[ext] || 'application/octet-stream')
+    if (/^(image|video)\//.test(mimeType)) continue // shown as media instead
+    const a = { kind: 'file', label: String(f.label || p.displayText || name), name, path, mimeType }
+    if (typeof f.byteLen === 'number' && f.byteLen > 0) a.size = f.byteLen
+    attachments.push(a)
+    const id = String(p.presentationId || '')
+    if (id) texts[id] = `📎 ${a.label}（${name}）`
+  }
+  return { texts, choices, attachments }
 }
 
 function sleep(ms) {
@@ -77,6 +122,17 @@ function extractMessageMedia(m, msgId, domMediaEntry) {
           })
         }
       }
+      const one = pres.data?.file
+      if (one && !one.missing && one.path && /^(image|video)\//.test(String(one.mime || ''))) {
+        const isVideo = String(one.mime).startsWith('video/')
+        pushItem({
+          kind: isVideo ? 'video' : 'image',
+          label: one.label || pres.displayText || basename(one.path),
+          mimeType: one.mime,
+          size: one.byteLen,
+          path: one.path,
+        })
+      }
       const imgs = pres.data?.images
       if (Array.isArray(imgs)) {
         for (const im of imgs) {
@@ -128,7 +184,8 @@ function normalizeMessage(m, domMediaMap) {
   if (!m || typeof m !== 'object') return null
   const msgId = String(m.id || m.messageId || `msg-${Math.random().toString(36).slice(2, 10)}`)
   const role = m.role === 'user' ? 'user' : 'assistant'
-  const content = cleanMuseText(m.content || m.text || '')
+  const cards = extractWidgets(m)
+  const content = cleanMuseText(m.content || m.text || '', cards.texts)
   const media = extractMessageMedia(m, msgId, domMediaMap?.[msgId])
 
   const files = Array.isArray(m.files)
@@ -140,7 +197,7 @@ function normalizeMessage(m, domMediaMap) {
     : []
   const imagesCount = Array.isArray(m.images) ? m.images.length : 0
 
-  if (!content && !media.length && !files.length && !imagesCount && !m.isTextStreaming) return null
+  if (!content && !media.length && !files.length && !imagesCount && !cards.attachments.length && !cards.choices.length && !m.isTextStreaming) return null
 
   const out = {
     id: msgId,
@@ -152,6 +209,8 @@ function normalizeMessage(m, domMediaMap) {
   if (media.length) out.media = media
   if (files.length) out.files = files
   if (imagesCount > 0) out.imagesCount = imagesCount
+  if (cards.attachments.length) out.attachments = cards.attachments
+  if (cards.choices.length) out.choices = cards.choices
   return out
 }
 
@@ -237,12 +296,18 @@ const H = {
     if (m.generationStatus) o.generationStatus = m.generationStatus;
     if (Array.isArray(m.presentations) && m.presentations.length) {
       o.presentations = m.presentations.map((p) => ({
+        presentationId: p && p.presentationId,
+        kind: p && p.kind,
         displayText: p && p.displayText,
         data: p && p.data ? {
+          file: p.data.file && typeof p.data.file === 'object' ? { path: p.data.file.path, label: p.data.file.label, mime: p.data.file.mime, byteLen: p.data.file.byteLen, missing: p.data.file.missing } : undefined,
           videos: Array.isArray(p.data.videos) ? p.data.videos.map((v) => v && ({ label: v.label, mime: v.mime, byteLen: v.byteLen, path: v.path, missing: v.missing })) : undefined,
           images: Array.isArray(p.data.images) ? p.data.images.map((v) => v && ({ label: v.label, mime: v.mime, byteLen: v.byteLen, path: v.path, missing: v.missing })) : undefined,
         } : undefined,
       }));
+    }
+    if (Array.isArray(m.widgets) && m.widgets.length) {
+      o.widgets = m.widgets.map((w) => w && ({ widgetId: w.widgetId, kind: w.kind, displayText: w.displayText, data: w.data && Array.isArray(w.data.options) ? { options: w.data.options.slice(0, 12) } : undefined }));
     }
     if (Array.isArray(m.files) && m.files.length) {
       o.files = m.files.map((f) => f && typeof f === 'object' ? ({ mimeType: f.mimeType, media: f.media ? { mime_type: f.media.mime_type, kind: f.media.kind } : undefined, category: f.category, filename: f.filename, name: f.name, path: f.path }) : f);
@@ -463,9 +528,19 @@ export function createMuseBridge(options = {}) {
         const fromPath = location.pathname;
         const { sessions } = await H.load('', false, true, false);
         const knownIds = (sessions || []).map((s) => s && s.session_id).filter(Boolean).map(String);
-        const btn = document.querySelector('[data-testid="hatch-chat-compose"]');
+        // muse.ai keeps "New side chat" inside the side-chats panel, which
+        // only mounts once the chat switcher is opened.
+        const findCompose = () => document.querySelector('[data-testid="hatch-chat-compose"]') ||
+          [...document.querySelectorAll('button')].find((b) => /^(new (side )?chat|新建(侧边)?对话|新对话|新聊天)$/i.test(String(b.getAttribute('aria-label') || '').trim()));
+        let btn = findCompose();
+        let openedPanel = false;
+        if (!btn) {
+          const trig = document.querySelector('[data-testid="hatch-chat-switcher-trigger"]');
+          if (trig) { trig.click(); openedPanel = true; }
+          for (let i = 0; i < 16 && !btn; i++) { await new Promise((r) => setTimeout(r, 200)); btn = findCompose(); }
+        }
         if (btn) btn.click();
-        return { clicked: Boolean(btn), fromPath, knownIds };
+        return { clicked: Boolean(btn), openedPanel, fromPath, knownIds };
       })()`)
       await sleep(500)
       const knownIds = Array.isArray(res.data?.knownIds) ? res.data.knownIds.map(String) : []
@@ -1049,17 +1124,23 @@ export function createMuseBridge(options = {}) {
           }
         }
 
+        // The final message knows its cards: show options / file names
+        // instead of the bare "[Muse 交互卡片]" marker.
+        let finalNorm = null
+        if (finalMessage) {
+          finalNorm = normalizeMessage(finalMessage, {})
+          if (finalNorm?.content) latestText = finalNorm.content
+        }
         let messages = []
         if (includeMessages !== false) {
           const finalSnap = await evalWith(runner, snapshotScript(activeSessionId || '', activePrimary, { tail: 60 }), 15000)
           const finalDomMedia = finalSnap.data?.domMedia || {}
           messages = (finalSnap.data?.rawMessages || []).map((m) => normalizeMessage(m, finalDomMedia)).filter(Boolean)
-        } else if (finalMessage) {
-          const n = normalizeMessage(finalMessage, {})
-          if (n) messages = [n]
+        } else if (finalNorm) {
+          messages = [finalNorm]
         }
         const out = {
-          ok: Boolean(latestText),
+          ok: Boolean(latestText || finalNorm?.attachments?.length),
           sessionId: activeSessionId,
           reply: latestText || null,
           messages,
