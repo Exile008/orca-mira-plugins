@@ -61,13 +61,16 @@ export interface MuseBootstrapResult {
   selectedSessionId: string | null
   messages: MuseMessage[]
   activeRunningSessionId: string | null
+  stale?: boolean
 }
 
 export interface MuseHistoryResult {
   sessionId: string
   isPrimary: boolean
   messages: MuseMessage[]
-  source: 'cache' | 'live'
+  source: 'memory' | 'cache' | 'live'
+  /** An outdated copy, shown at once; the panel refreshes it right after. */
+  stale?: boolean
 }
 
 export interface MuseSyncResult {
@@ -114,6 +117,10 @@ declare module 'orca' {
     'muse.bootstrap': {
       input?: { forceLive?: boolean; enginePref?: MuseEnginePref }
       output: MuseBootstrapResult
+    }
+    'muse.peek': {
+      input?: { sessionId?: string | null }
+      output: { sessions: MuseSession[]; sessionId: string | null; messages: MuseMessage[] }
     }
     'muse.setEngine': {
       input: { enginePref: MuseEnginePref }

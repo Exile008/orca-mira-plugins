@@ -887,7 +887,7 @@
 
       function computeMessagesSig(list) {
         return (Array.isArray(list) ? list : [])
-          .map((m) => m.id + ':' + (m.content || '').length + ':' + (m.isStreaming ? 1 : 0) + ':' + (m.media ? m.media.length : 0) + ':' + (m.attachments ? m.attachments.length : 0) + ':' + (m.choices ? m.choices.length : 0) + ':' + (m.content || '').slice(-24))
+          .map((m) => m.id + ':' + (m.content || '').length + ':' + (m.isStreaming ? 1 : 0) + ':' + (m.media ? m.media.length + (m.media.some((x) => x.blobUrl || x.posterBlobUrl) ? 'b' : '') : 0) + ':' + (m.attachments ? m.attachments.length : 0) + ':' + (m.choices ? m.choices.length : 0) + ':' + (m.content || '').slice(-24))
           .join('|');
       }
 
@@ -1191,6 +1191,8 @@
             ? '静默已连 ▾'
             : state.activeEngine === 'chrome'
               ? 'Chrome 已连 ▾'
+              : state.connecting
+                ? '连接中 ▾'
               : state.needsLogin
                 ? '需登录 ▾'
                 : '未连接 ▾';
@@ -1275,6 +1277,9 @@
           return;
         }
 
+        if (state.selectedSessionId && !state.isNewChatDraft && !state.sending && state.messages.length) {
+          msgCache.set(state.selectedSessionId, state.messages);
+        }
         const parts = state.messages.map((m, idx) => {
           const isAsst = m.role === 'assistant';
           const footBtns = isAsst
@@ -1428,16 +1433,25 @@
           : '点顶部胶囊可切换「日常 Chrome / 后台静默」· 开启 Chrome 后自动连上';
       }
 
+      // Messages of the chats shown in this panel so far, by chat id.
+      const msgCache = new Map();
+
       async function loadHistory(sessionId, forceLive, silent) {
         const sess = state.sessions.find((s) => s.sessionId === sessionId);
         if (!sess) return;
+        if (!silent) resetSyncBackoff();
         state.selectedSessionId = sessionId;
         state.isNewChatDraft = false;
         state.pendingMessages = null;
         if (!silent) {
           state.dispatchMsgIdx = null;
           renderSessions();
-          el.messages.innerHTML = '<div class="empty"><p>正在同步对话记录…</p></div>';
+          // Chats seen in this panel show at once; the request below updates them.
+          const seen = forceLive ? null : msgCache.get(sessionId);
+          state.messages = seen || [];
+          state.lastMessagesSig = computeMessagesSig(state.messages);
+          if (seen) renderMessages(true);
+          else el.messages.innerHTML = '<div class="empty"><p>正在同步对话记录…</p></div>';
         }
         try {
           const res = await req('muse.history', {
@@ -1448,12 +1462,15 @@
           if (!res || state.selectedSessionId !== sessionId) return;
           const nextMsgs = Array.isArray(res.messages) ? res.messages : [];
           const nextSig = computeMessagesSig(nextMsgs);
-          const wasNearBottom = el.messages.scrollHeight - el.messages.scrollTop - el.messages.clientHeight < 120;
-          state.messages = nextMsgs;
-          state.lastMessagesSig = nextSig;
-          renderMessages(!silent || wasNearBottom);
+          if (nextSig !== state.lastMessagesSig || !nextMsgs.length) {
+            const wasNearBottom = el.messages.scrollHeight - el.messages.scrollTop - el.messages.clientHeight < 120;
+            state.messages = nextMsgs;
+            state.lastMessagesSig = nextSig;
+            renderMessages(!silent || wasNearBottom);
+          }
+          if (res.stale) void loadHistory(sessionId, true, true);
         } catch (err) {
-          if (!silent) {
+          if (!silent && state.selectedSessionId === sessionId && !state.messages.length) {
             state.messages = [];
             state.lastMessagesSig = '';
             renderMessages(false);
@@ -1462,8 +1479,24 @@
         }
       }
 
+      // First paint from the cache, before (and while) the browser connects.
+      async function showCached(preferredSessionId) {
+        const res = await req('muse.peek', { sessionId: preferredSessionId || null }).catch(() => null);
+        if (!res || !res.sessions || !res.sessions.length || state.sessions.length) return;
+        state.sessions = res.sessions;
+        state.selectedSessionId = res.sessionId;
+        state.messages = res.messages || [];
+        state.lastSessionsSig = computeSessionsSig(state.sessions);
+        state.lastMessagesSig = computeMessagesSig(state.messages);
+        renderSessions();
+        renderMessages(true);
+      }
+
       async function bootstrap(forceLive, preferredSessionId, enginePrefOverride) {
         el.statusHint.textContent = '正在连接 Muse 双引擎…';
+        state.connecting = true;
+        const pickedBefore = state.selectedSessionId;
+        const draftBefore = state.isNewChatDraft;
         try {
           const payload = { forceLive: Boolean(forceLive) };
           if (enginePrefOverride) payload.enginePref = enginePrefOverride;
@@ -1475,21 +1508,33 @@
           state.activeEngine = res.activeEngine || 'none';
           state.bridgeError = res.bridgeError || null;
           state.sessions = Array.isArray(res.sessions) ? res.sessions : [];
-          state.selectedSessionId = res.selectedSessionId || null;
-          state.messages = Array.isArray(res.messages) ? res.messages : [];
+          state.connecting = false;
+          // Another chat (or a new draft) was chosen while this was connecting: keep it.
+          const moved = state.connected && (state.isNewChatDraft !== draftBefore ||
+            (pickedBefore && state.selectedSessionId !== pickedBefore && state.sessions.some((s) => s.sessionId === state.selectedSessionId)));
+          const sameView = !moved && state.selectedSessionId === res.selectedSessionId && state.messages.length > 0;
+          const oldSig = state.lastMessagesSig;
+          if (!moved) {
+            state.selectedSessionId = res.selectedSessionId || null;
+            state.messages = Array.isArray(res.messages) ? res.messages : [];
+            state.lastMessagesSig = computeMessagesSig(state.messages);
+          }
           state.lastSessionsSig = computeSessionsSig(state.sessions);
-          state.lastMessagesSig = computeMessagesSig(state.messages);
+          if (!state.connected) msgCache.clear();
           state.lastSyncAt = Date.now();
           state.pendingMessages = null;
           if (state.connected) state.loginInProgress = false;
           updateStatusHintText();
           renderSessions();
-          renderMessages(true);
+          if (moved || (sameView && oldSig === state.lastMessagesSig)) renderStatus();
+          else renderMessages(true);
 
-          if (preferredSessionId && preferredSessionId !== state.selectedSessionId && state.sessions.some((s) => s.sessionId === preferredSessionId)) {
+          if (!moved && res.stale && state.selectedSessionId) void loadHistory(state.selectedSessionId, true, true);
+          if (!moved && preferredSessionId && preferredSessionId !== state.selectedSessionId && state.sessions.some((s) => s.sessionId === preferredSessionId)) {
             await loadHistory(preferredSessionId, false, false);
           }
         } catch (err) {
+          state.connecting = false;
           state.connected = false;
           state.bridgeError = err?.message || '连接 Muse 失败';
           updateStatusHintText();
@@ -1626,6 +1671,7 @@
         state.engineDrawerOpen = false;
         state.messages = [];
         state.lastMessagesSig = '';
+        msgCache.clear();
         renderStatus();
         showToast(nextPref === 'chrome' ? '已切到日常 Chrome 模式' : nextPref === 'headless' ? '已切到后台静默模式' : '已切到自动双引擎');
         await req('muse.setEngine', { enginePref: nextPref }).catch(() => {});
@@ -2070,6 +2116,7 @@
             }
           } catch {}
         }
+        await showCached(initialSessionId);
         await bootstrap(false, initialSessionId);
         scheduleNextSync();
       }
