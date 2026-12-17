@@ -148,7 +148,7 @@ export interface WorkerOptions {
 }
 
 export function registerWorkerHandlers(orca: OrcaWorkerApi, options: WorkerOptions = {}): void {
-  const bridge = options.bridge || createMuseBridge({ log: (message: string) => orca.log(message) })
+  const bridge = options.bridge || createMuseBridge({ log: (message: string) => orca.log(message), cacheFile: userPaths().historyCacheFile })
   const orcaCli = options.orcaCli || defaultOrcaCliRunner
   const CONFIG_DIR = options.configDir || DEFAULT_CONFIG_DIR
   // Media previews used to go to the system temp folder; now they live next to
@@ -228,6 +228,26 @@ export function registerWorkerHandlers(orca: OrcaWorkerApi, options: WorkerOptio
     return { ok: true, enginePref: pref }
   })
 
+  // First paint: whatever is cached, while the browser may still be starting.
+  orca.panels.handle('muse.peek', async (input) => {
+    const stored = input?.sessionId || (await orca.storage.get('selectedSessionId').catch(() => null))
+    const res = await bridge.peek?.({ sessionId: typeof stored === 'string' ? stored : null })
+    return res || { sessions: [], sessionId: null, messages: [] }
+  })
+
+  // After a chat is opened: bring the hidden page there a moment later (so
+  // quick clicking through chats moves it once). Never waited for.
+  let focusTimer: ReturnType<typeof setTimeout> | null = null
+  function focusSoon(sessionId: string, isPrimary: boolean): void {
+    if (!bridge.focusSession) return
+    if (focusTimer) clearTimeout(focusTimer)
+    focusTimer = setTimeout(() => {
+      focusTimer = null
+      void bridge.focusSession?.({ sessionId, isPrimary })
+    }, 700)
+    ;(focusTimer as any).unref?.()
+  }
+
   orca.panels.handle('muse.bootstrap', async (input): Promise<MuseBootstrapResult> => {
     await syncStoredEnginePref(input?.enginePref)
     const sessRes = await bridge.listSessions({ forceLive: Boolean(input?.forceLive) })
@@ -255,21 +275,27 @@ export function registerWorkerHandlers(orca: OrcaWorkerApi, options: WorkerOptio
       null
 
     let messages = [] as MuseBootstrapResult['messages']
+    let stale = false
     if (chosen) {
       try {
         const hist = await bridge.readHistory({
           sessionId: chosen.sessionId,
           isPrimary: chosen.isPrimary,
           forceLive: Boolean(input?.forceLive),
+          allowStale: true,
         })
         messages = hist.messages
+        stale = Boolean(hist.stale)
+        focusSoon(chosen.sessionId, chosen.isPrimary)
       } catch {
         messages = []
       }
     }
 
+    void bridge.prefetch?.()
     return {
       connected: true,
+      stale,
       needsLogin: false,
       enginePref: sessRes.enginePref,
       activeEngine: sessRes.activeEngine,
@@ -330,7 +356,9 @@ export function registerWorkerHandlers(orca: OrcaWorkerApi, options: WorkerOptio
     if (sessionId) {
       void orca.storage.set('selectedSessionId', sessionId).catch(() => {})
     }
-    return bridge.readHistory({ sessionId, isPrimary, forceLive })
+    const res = await bridge.readHistory({ sessionId, isPrimary, forceLive, allowStale: true })
+    if (sessionId) focusSoon(sessionId, Boolean(isPrimary))
+    return res
   })
 
   orca.panels.handle('muse.sync', async (input): Promise<MuseSyncResult> => {
@@ -358,6 +386,7 @@ export function registerWorkerHandlers(orca: OrcaWorkerApi, options: WorkerOptio
       }
     }
     updateStatusBar(res.connected, res.sessions.length, res.needsLogin, res.activeEngine)
+    if (res.connected) void bridge.prefetch?.()
     return {
       connected: res.connected,
       needsLogin: res.needsLogin,
