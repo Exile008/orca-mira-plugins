@@ -839,6 +839,78 @@
           ]
         }
       ]
+    },
+    {
+      "id": "woyun520.craft-flow",
+      "source": {
+        "kind": "git",
+        "url": "https://github.com/WoYun520/orca-mira-plugins.git",
+        "ref": "main",
+        "path": "plugins/craft-flow"
+      },
+      "description": "Unofficial community plugin (not affiliated with Google or the upstream author Fini Yang), ported from MIT-licensed ZSeven-W/craft-flow v0.4.1 with zero npm deps. Dual-engine Google Flow (/image & /video direct slash mode, two-step quote confirmation, 7-day recovery), native macOS Apple Vision & Gemini API 4-layer RGBA auto-extraction + 3D exploded view, Scene Builder ffmpeg timeline, live-text SVG editor, Workflow Plaza (12 modules + 8 packs + SHA-256 audit gate), optional secrets:own Gemini/Vertex API tools, and 17-tool HMAC loopback MCP server.",
+      "categories": [
+        "ai",
+        "media",
+        "mcp"
+      ],
+      "releases": [
+        {
+          "version": "0.3.8",
+          "commit": "0a60931dd358e5a85690db79539fa1823d85384c",
+          "contentHash": "6597e80e517218589a30b6e8161eb386d2e12fcbbb7c0892e798c8697a7da921",
+          "execution": "trusted-worker",
+          "minimumOrca": "1.4.291",
+          "name": "Craft Flow (Google Flow 创作台 · 非官方)",
+          "contributes": [
+            {
+              "kind": "panels",
+              "name": "Craft Flow (Unofficial)"
+            },
+            {
+              "kind": "commands",
+              "name": "打开 Craft Flow (Google Flow 创作台 · 非官方)"
+            },
+            {
+              "kind": "keybindings",
+              "name": "Mod+Alt+F",
+              "detail": "craft-flow.openPanel"
+            },
+            {
+              "kind": "customEditors",
+              "name": "Craft Flow 工作台 (非官方)",
+              "detail": ".gflow"
+            },
+            {
+              "kind": "newFiles",
+              "name": "Craft Flow 工作台 (非官方)",
+              "detail": ".gflow"
+            },
+            {
+              "kind": "statusBarItems",
+              "name": "Craft Flow (非官方)"
+            },
+            {
+              "kind": "mcpServers",
+              "name": "craft-flow",
+              "detail": "node -e Promise.all([import('node:fs'),import('node:os'),import('node:path'),import('node:url')]).then(async([fs,os,path,url])=>{const h=os.homedir(),c=[];if(p…"
+            }
+          ],
+          "capabilities": [
+            "storage:own",
+            "secrets:own",
+            "workspace:read",
+            "agent:read",
+            "notifications:show"
+          ],
+          "fileTypes": [
+            "gflow"
+          ],
+          "editorFileTypes": [
+            "gflow"
+          ]
+        }
+      ]
     }
   ]
 }
