@@ -1,0 +1,66 @@
+{
+  "schemaVersion": 1,
+  "id": "mini-city-diorama",
+  "name": "City Diorama",
+  "zhName": "微缩城市立体沙盘",
+  "badge": "CITY",
+  "category": "effects",
+  "author": "Craft Flow Official",
+  "version": "1.0.0",
+  "description": "输入任意城市名称与时间光影，用 Nano Banana 3 直接生成分层微缩 3D 城市盲盒沙盘，并自动渲染 30fps 环形 2.5D 视差展示短片。",
+  "runtime": "declarative",
+  "inputs": [
+    {
+      "id": "city",
+      "label": "城市 / 地标名称",
+      "type": "text",
+      "required": true,
+      "default": "Shanghai Bund & Shikumen Courtyard",
+      "placeholder": "如：成都宽窄巷子 / Kyoto Gion / Tokyo Shibuya"
+    },
+    {
+      "id": "lighting",
+      "label": "光影与季节氛围",
+      "type": "select",
+      "default": "golden hour warm autumn sunset with glowing street lanterns",
+      "options": [
+        { "value": "golden hour warm autumn sunset with glowing street lanterns", "label": "秋日暖金日落 · 街灯初亮" },
+        { "value": "crisp morning daylight with soft clouds and warm sunlit shadows", "label": "清晨通透日光 · 清新模型感" },
+        { "value": "cozy rainy evening with warm amber reflections on cobblestone", "label": "微雨暖黄夜色 · 氛围倒影" }
+      ]
+    },
+    {
+      "id": "durationSec",
+      "label": "立体环绕展示时长（秒）",
+      "type": "number",
+      "min": 3,
+      "max": 8,
+      "step": 1,
+      "default": 4
+    }
+  ],
+  "steps": [
+    {
+      "id": "diorama_layers",
+      "action": "nb3.extract",
+      "args": {
+        "layerCount": 4,
+        "imageSize": "1K",
+        "aspectRatio": "4:3",
+        "title": "微缩沙盘 · {{inputs.city}}",
+        "prompt": "Tactile isometric 3D miniature architectural diorama of {{inputs.city}} resting on a sculpted square wooden plinth, {{inputs.lighting}}, tilt-shift macro lens craft, rich ceramic and matte timber miniatures, separated cleanly into sky backdrop, distant skyline, main diorama block, and floating clouds/foreground accents."
+      }
+    },
+    {
+      "id": "diorama_mp4",
+      "action": "compositor.parallax",
+      "args": {
+        "motion": "orbit",
+        "durationSec": "{{inputs.durationSec}}",
+        "fps": 30,
+        "intensity": 1.15
+      }
+    }
+  ],
+  "nextModule": "parallax"
+}

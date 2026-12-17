@@ -1,0 +1,60 @@
+{
+  "schemaVersion": 1,
+  "id": "xhs-vertical-cover",
+  "name": "XHS 3:4 Cover",
+  "zhName": "小红书分层封面",
+  "badge": "3:4",
+  "category": "publishing",
+  "author": "Craft Flow Official",
+  "version": "1.0.0",
+  "description": "输入大字标题、卖点角标与视觉方向，直接生成 3:4 竖版小红书可编辑分层 SVG 封面，所有文字保持独立矢量节点，双击即可秒改文案与配色。",
+  "runtime": "declarative",
+  "inputs": [
+    {
+      "id": "title",
+      "label": "封面主标题（大字吸睛）",
+      "type": "text",
+      "required": true,
+      "default": "AI 创意工坊实测",
+      "placeholder": "建议 6–12 字，视觉冲击力最强"
+    },
+    {
+      "id": "tag",
+      "label": "顶部小标签 / 副标题",
+      "type": "text",
+      "default": "实测干货 · 12 合 1 工具流",
+      "placeholder": "如：保姆级教程 / 避坑指南"
+    },
+    {
+      "id": "styleMood",
+      "label": "封面视觉母版",
+      "type": "select",
+      "default": "warm hand-drawn editorial cream paper notebook style with vermilion highlighter accents and crisp ink illustrations",
+      "options": [
+        { "value": "warm hand-drawn editorial cream paper notebook style with vermilion highlighter accents and crisp ink illustrations", "label": "暖色手绘笔记风（高收藏教程感）" },
+        { "value": "sunlit daylight magazine photography collage on warm ivory paper with crisp Swiss grid typography", "label": "日光杂志拼贴风（高级实测感）" },
+        { "value": "bold minimalist Swiss poster with terracotta geometric shapes, warm off-white backdrop, and punchy display type", "label": "波普几何海报风（高点击跳脱感）" }
+      ]
+    },
+    {
+      "id": "subject",
+      "label": "配图核心元素描述",
+      "type": "textarea",
+      "required": true,
+      "default": "Floating layered studio artboards, a sculpted red glass sphere, subtle drafting grid marks, warm natural desk lighting"
+    }
+  ],
+  "steps": [
+    {
+      "id": "xhs_svg",
+      "action": "nb3.svg",
+      "args": {
+        "title": "小红书封面 · {{inputs.title}}",
+        "aspectRatio": "3:4",
+        "imageSize": "2K",
+        "prompt": "Vertical 3:4 Xiaohongshu social media cover design in {{inputs.styleMood}}. Visual subject: {{inputs.subject}}. Place bold readable editable headline '{{inputs.title}}' and top badge '{{inputs.tag}}' in clean separate vector text layers with generous margins."
+      }
+    }
+  ],
+  "nextModule": "svg"
+}

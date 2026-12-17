@@ -1,0 +1,90 @@
+{
+  "manifestVersion": 2,
+  "id": "craft-flow",
+  "name": "Craft Flow (Google Flow 创作台 · 非官方)",
+  "version": "0.3.8",
+  "description": "Unofficial community plugin (not affiliated with Google or the upstream author Fini Yang) | 非官方社区插件（完整移植自 MIT 开源项目 ZSeven-W/craft-flow v0.4.1，零外部 npm 依赖，与 Google 及上游作者无隶属关系）。双引擎登录式 Google Flow（独立 Profile 后台静默 CDP + 12-14 /image & /video 斜杠直出 + 日常 Chrome 兜底）、两步查价防误扣点与 7 天找回；一键本机 Apple Vision 零积分 / Gemini API 4 层真 RGBA 自动图层分离与 3D 爆炸视图；Scene Builder 时间轴多镜头粗剪与本地 ffmpeg 导出；活字 SVG 海报编辑器；工作流广场（12 创意模块 + 8 套 Flow Pack + SHA-256 源码审计门）；可选 Gemini API / Vertex AI 加密密钥（secrets:own）进阶工具；17 工具 HMAC 回环 MCP。",
+  "author": {
+    "name": "WoYun520",
+    "url": "https://github.com/WoYun520"
+  },
+  "license": "MIT",
+  "repository": "https://github.com/WoYun520/orca-mira-plugins",
+  "homepage": "https://github.com/WoYun520/orca-mira-plugins",
+  "engines": {
+    "orca": ">=1.4.291"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/worker.mjs",
+  "contributes": {
+    "panels": [
+      {
+        "id": "craft-flow-panel",
+        "title": "Craft Flow (Unofficial)",
+        "icon": "blocks",
+        "entry": "src/panel.html",
+        "ui": "html",
+        "whenHidden": "keep"
+      }
+    ],
+    "customEditors": [
+      {
+        "id": "craft-flow-workbench",
+        "title": "Craft Flow 工作台 (非官方)",
+        "extensions": [".gflow"],
+        "entry": "src/panel.html",
+        "priority": "default"
+      }
+    ],
+    "newFiles": [
+      {
+        "id": "new-gflow",
+        "title": "Craft Flow 工作台 (非官方)",
+        "extension": ".gflow",
+        "template": "templates/default.gflow"
+      }
+    ],
+    "commands": [
+      {
+        "id": "craft-flow.openPanel",
+        "title": "打开 Craft Flow (Google Flow 创作台 · 非官方)",
+        "when": "global"
+      }
+    ],
+    "keybindings": [
+      {
+        "command": "craft-flow.openPanel",
+        "key": "Mod+Alt+F",
+        "when": "global"
+      }
+    ],
+    "statusBarItems": [
+      {
+        "id": "craft-flow-status",
+        "text": "Craft Flow (非官方)",
+        "icon": "blocks",
+        "tone": "neutral",
+        "tooltip": "打开 Craft Flow 非官方社区创作台 (Cmd+Option+F)",
+        "command": "craft-flow.openPanel"
+      }
+    ],
+    "mcpServers": [
+      {
+        "name": "craft-flow",
+        "command": "node",
+        "args": [
+          "-e",
+          "Promise.all([import('node:fs'),import('node:os'),import('node:path'),import('node:url')]).then(async([fs,os,path,url])=>{const h=os.homedir(),c=[];if(process.env.ORCA_CRAFT_FLOW_MCP)c.push(process.env.ORCA_CRAFT_FLOW_MCP);try{const j=JSON.parse(fs.readFileSync(path.join(h,'.config','orca-craft-flow','mcp-entry.json'),'utf8'));if(j&&j.path)c.push(j.path)}catch{}const dirs=[path.join(h,'Library','Application Support','orca','plugins'),path.join(h,'.config','orca','plugins'),path.join(h,'.orca','plugins'),process.env.APPDATA?path.join(process.env.APPDATA,'orca','plugins'):''].filter(Boolean);for(const d of dirs){try{for(const n of fs.readdirSync(d)){if(n==='craft-flow'||n.endsWith('.craft-flow'))c.push(path.join(d,n,'src','mcp-server.mjs'))}}catch{}}const f=c.find(p=>p&&fs.existsSync(p));if(!f){console.error('craft-flow MCP server not found');process.exit(1)}const m=await import(url.pathToFileURL(f).href);m.startStdioServer()})"
+        ]
+      }
+    ]
+  },
+  "capabilities": [
+    { "kind": "storage:own" },
+    { "kind": "secrets:own" },
+    { "kind": "workspace:read" },
+    { "kind": "agent:read" },
+    { "kind": "notifications:show" }
+  ]
+}

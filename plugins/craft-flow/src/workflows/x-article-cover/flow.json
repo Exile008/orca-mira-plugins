@@ -1,0 +1,82 @@
+{
+  "schemaVersion": 1,
+  "id": "x-article-cover",
+  "name": "Editorial Cover",
+  "zhName": "杂志封面流水线",
+  "badge": "5:2",
+  "category": "publishing",
+  "author": "Craft Flow Official",
+  "version": "1.0.0",
+  "description": "纯声明式 Level 1 样板：输入标题与视觉主题，一键生成可编辑分层 SVG 杂志封面（5:2 / 16:9），可选叠加 NB3 Polish 光影融合，完成后直通 SVG Editor 随时双击改字。",
+  "enDescription": "Pure declarative Level 1 pack: enter a headline and visual theme to generate an editable layered SVG cover (5:2 / 16:9) with optional NB3 Polish, opening straight into SVG Editor for live copy edits.",
+  "runtime": "declarative",
+  "inputs": [
+    {
+      "id": "headline",
+      "label": "主标题文字",
+      "enLabel": "Headline Text",
+      "type": "text",
+      "default": "CRAFT FLOW",
+      "required": true,
+      "placeholder": "例如：AI NATIVE STUDIO",
+      "enPlaceholder": "e.g. AI NATIVE STUDIO"
+    },
+    {
+      "id": "subtitle",
+      "label": "副标题 / 期号",
+      "enLabel": "Subtitle / Issue Label",
+      "type": "text",
+      "default": "OPEN WORKFLOW ECOSYSTEM · ISSUE 01",
+      "placeholder": "简短副标题",
+      "enPlaceholder": "Short subtitle or issue line"
+    },
+    {
+      "id": "visualConcept",
+      "label": "画面视觉主题",
+      "enLabel": "Visual Art Direction",
+      "type": "textarea",
+      "default": "Warm cream tactile paper backdrop, bold vermilion sun disc, geometric obsidian mountain silhouettes, refined Swiss editorial magazine cover composition",
+      "required": true
+    },
+    {
+      "id": "aspectRatio",
+      "label": "封面画幅",
+      "enLabel": "Cover Aspect Ratio",
+      "type": "select",
+      "default": "5:2",
+      "options": [
+        { "value": "5:2", "label": "5:2 · X 长文黄金封面", "enLabel": "5:2 · X Articles Header" },
+        { "value": "16:9", "label": "16:9 · 视频 / 博客横幅", "enLabel": "16:9 · Video / Blog Banner" },
+        { "value": "1:1", "label": "1:1 · 正方形卡片", "enLabel": "1:1 · Square Card" }
+      ]
+    },
+    {
+      "id": "runPolish",
+      "label": "生成后自动追加一次 Polish 光影融合",
+      "enLabel": "Automatically run NB3 Lighting Polish after generation",
+      "type": "boolean",
+      "default": false
+    }
+  ],
+  "steps": [
+    {
+      "id": "cover_svg",
+      "action": "nb3.svg",
+      "args": {
+        "title": "Cover · {{inputs.headline}}",
+        "aspectRatio": "{{inputs.aspectRatio}}",
+        "imageSize": "2K",
+        "prompt": "{{inputs.visualConcept}}. Include crisp editable headline text '{{inputs.headline}}' and subtitle '{{inputs.subtitle}}' in clean separate vector text layers."
+      }
+    },
+    {
+      "id": "polished",
+      "action": "nb3.polish",
+      "when": "{{inputs.runPolish}}",
+      "args": {
+        "prompt": "Harmonize paper grain, subtle warm sunlight caustics, and print ink cohesion while keeping all typography crisp."
+      }
+    }
+  ],
+  "nextModule": "svg"
+}

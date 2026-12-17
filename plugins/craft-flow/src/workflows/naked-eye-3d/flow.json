@@ -1,0 +1,116 @@
+{
+  "schemaVersion": 1,
+  "id": "naked-eye-3d",
+  "name": "Naked-Eye 3D",
+  "zhName": "破框裸眼 3D",
+  "badge": "3D",
+  "category": "effects",
+  "author": "Craft Flow Official",
+  "version": "1.0.0",
+  "description": "让透明前景主体冲破立体画框并投射真实破框阴影，可选叠加拟声词/标题徽章，直接输出高清破框海报 PNG + 30fps 裸眼 3D 视差摆动 MP4。",
+  "enDescription": "Let transparent foreground subjects break outside a 3D gallery frame with realistic drop shadows and optional SFX badges, exporting a high-res pop-out PNG + 30fps 3D parallax MP4.",
+  "runtime": "script",
+  "projectScope": "active",
+  "entry": "run.py",
+  "preSteps": [
+    {
+      "id": "extract_source",
+      "action": "nb3.extract",
+      "when": "{{inputs.imagePath}}",
+      "args": {
+        "imagePath": "{{inputs.imagePath}}",
+        "layerCount": 3,
+        "imageSize": "1K",
+        "prompt": "Cleanly separate the main hero foreground subject onto a crisp transparent RGBA layer and inpaint the full background behind it for a 3D pop-out frame effect."
+      }
+    }
+  ],
+  "inputs": [
+    {
+      "id": "imagePath",
+      "label": "源图片路径（留空则直接复用当前工程的 Extract RGBA 图层，零 API 耗时）",
+      "enLabel": "Source Image Path (leave blank to reuse current project's Extract RGBA layers with zero API wait)",
+      "type": "image",
+      "required": false,
+      "placeholder": "留空复用当前工程图层，或选择/拖入本地图片自动 NB3 拆层",
+      "enPlaceholder": "Leave blank to reuse current layers, or pick a local image for auto NB3 extract"
+    },
+    {
+      "id": "frameStyle",
+      "label": "立体画框与底板风格",
+      "enLabel": "3D Frame & Backdrop Style",
+      "type": "select",
+      "default": "warm-comic",
+      "options": [
+        { "value": "warm-comic", "label": "暖米纸纹漫画画框（黑墨框 + 朱红内线）", "enLabel": "Warm Paper Comic Frame (Ink Border + Vermilion Rule)" },
+        { "value": "obsidian-gallery", "label": "曜石暗棚美术馆画框（极简暗调 + 琥珀金边）", "enLabel": "Obsidian Gallery Frame (Minimal Dark + Amber Gold)" },
+        { "value": "vermilion-editorial", "label": "朱红先锋杂志框（深炭底 + 朱红粗框）", "enLabel": "Vermilion Editorial Frame (Charcoal + Bold Vermilion)" }
+      ]
+    },
+    {
+      "id": "popScale",
+      "label": "前景破框溢出倍率",
+      "enLabel": "Foreground Pop-Out Scale",
+      "type": "number",
+      "min": 1.04,
+      "max": 1.42,
+      "step": 0.02,
+      "default": 1.2
+    },
+    {
+      "id": "popLift",
+      "label": "前景向上冲出位移 (%)",
+      "enLabel": "Upward Breakout Lift (%)",
+      "type": "number",
+      "min": -12,
+      "max": 18,
+      "step": 1,
+      "default": 5
+    },
+    {
+      "id": "shadowDepth",
+      "label": "立体投影深度",
+      "enLabel": "3D Drop Shadow Depth",
+      "type": "number",
+      "min": 8,
+      "max": 48,
+      "step": 2,
+      "default": 26
+    },
+    {
+      "id": "badgeText",
+      "label": "破框标题 / 拟声词徽章（可选）",
+      "enLabel": "Pop-Out Badge / SFX Text (optional)",
+      "type": "text",
+      "default": "POP 3D!!",
+      "placeholder": "如：轰!! / 破!! / CRAFT 3D（留空不加文字）",
+      "enPlaceholder": "e.g. POP 3D!! / BOOM!! / CRAFT 3D (blank to hide)"
+    },
+    {
+      "id": "captionText",
+      "label": "画框底部展签（可选）",
+      "enLabel": "Bottom Frame Plaque Caption (optional)",
+      "type": "text",
+      "default": "SCENE 01 · NAKED-EYE 3D POP-OUT",
+      "placeholder": "如：SCENE 01 · 赛博武士",
+      "enPlaceholder": "e.g. SCENE 01 · STUDIO EDITION"
+    },
+    {
+      "id": "renderVideo",
+      "label": "同步渲染 30fps 裸眼 3D 视差摆动 MP4（含背景框内裁剪 + 前景破框悬浮）",
+      "enLabel": "Also render 30fps Naked-Eye 3D parallax MP4 (clipped backdrop + floating pop-out subject)",
+      "type": "boolean",
+      "default": true
+    },
+    {
+      "id": "durationSec",
+      "label": "动态视频时长 (秒)",
+      "enLabel": "Motion Clip Duration (sec)",
+      "type": "number",
+      "min": 2,
+      "max": 8,
+      "step": 1,
+      "default": 4
+    }
+  ]
+}

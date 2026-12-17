@@ -1,0 +1,14 @@
+{
+  "name": "craft-flow-orca-plugin",
+  "version": "0.3.8",
+  "description": "Unofficial Orca plugin porting ZSeven-W/craft-flow v0.4.1 (MIT, zero npm deps): dual-engine Google Flow (/image & /video direct slash mode), native Apple Vision & Gemini API 4-layer RGBA auto-extraction + 3D explode, Scene Builder ffmpeg timeline, live-text SVG editor, Workflow Plaza with SHA-256 audit gate, optional encrypted Gemini/Vertex API tools, and 17-tool MCP server.",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "scripts": {
+    "test": "node --test tests/*.test.mjs"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  }
+}

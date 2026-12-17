@@ -1,0 +1,112 @@
+{
+  "schemaVersion": 1,
+  "id": "old-photo-revive",
+  "name": "Photo Revive",
+  "zhName": "老照片 2.5D 复活",
+  "badge": "REV",
+  "category": "film",
+  "author": "Craft Flow Official",
+  "version": "1.1.0",
+  "description": "将照片拆为 2K 图层，制作有纵深感的 2.5D 短片。可选 Lyria 4 或 3.5 生成怀旧配乐。",
+  "enDescription": "Turn a photo into a layered 2K parallax clip with an optional nostalgic score by Lyria 4 or 3.5.",
+  "runtime": "declarative",
+  "inputs": [
+    {
+      "id": "imagePath",
+      "label": "原始照片路径",
+      "type": "image",
+      "required": true,
+      "placeholder": "选择一张人物或风景照片"
+    },
+    {
+      "id": "motion",
+      "label": "复活运镜方式",
+      "type": "select",
+      "default": "float-breathe",
+      "options": [
+        { "value": "float-breathe", "label": "柔和悬浮呼吸（最适合人像纪念照）" },
+        { "value": "dolly-in", "label": "缓慢深情推镜 Dolly In" },
+        { "value": "orbit", "label": "微幅 3D 环绕视角 Orbit" }
+      ]
+    },
+    {
+      "id": "durationSec",
+      "label": "短片时长（秒）",
+      "type": "number",
+      "min": 3,
+      "max": 8,
+      "step": 1,
+      "default": 5
+    },
+    {
+      "id": "addMusic",
+      "label": "加入怀旧钢琴与弦乐",
+      "enLabel": "Add nostalgic piano and strings",
+      "type": "boolean",
+      "default": false
+    },
+    {
+      "id": "musicModel",
+      "label": "配乐模型（API 单独计费，不扣会员积分）",
+      "enLabel": "Music model (API billing, no membership credits)",
+      "type": "select",
+      "required": true,
+      "default": "lyria-3.5",
+      "options": [
+        { "value": "lyria-3.5", "label": "Lyria 3.5 · $0.08/次", "enLabel": "Lyria 3.5 · $0.08 per request" },
+        { "value": "lyria-4", "label": "Lyria 4 · $0.10/次 · 付费 Gemini API", "enLabel": "Lyria 4 · $0.10 per request · Paid Gemini API" }
+      ]
+    }
+  ],
+  "steps": [
+    {
+      "id": "decompose",
+      "action": "nb3.extract",
+      "args": {
+        "imagePath": "{{inputs.imagePath}}",
+        "layerCount": 3,
+        "imageSize": "2K",
+        "title": "照片复活 · 2.5D",
+        "prompt": "Restore clarity, natural warm film grain, and fine facial/fabric detail while cleanly separating foreground subject(s), midground, and inpainted background into RGBA layers."
+      }
+    },
+    {
+      "id": "parallax_clip",
+      "action": "compositor.parallax",
+      "args": {
+        "motion": "{{inputs.motion}}",
+        "durationSec": "{{inputs.durationSec}}",
+        "fps": 30,
+        "intensity": 0.9
+      }
+    },
+    {
+      "id": "nostalgic_bgm",
+      "action": "audio.music",
+      "when": "{{inputs.addMusic}}",
+      "args": {
+        "model": "{{inputs.musicModel}}",
+        "prompt": "Warm nostalgic solo piano with delicate vinyl warmth and gentle strings, cinematic memory score, slow 76 BPM",
+        "mood": "warm nostalgic",
+        "bpm": 76
+      }
+    },
+    {
+      "id": "final_mix",
+      "action": "timeline.render",
+      "when": "{{inputs.addMusic}}",
+      "args": {
+        "clips": [
+          {
+            "label": "Revived Memory",
+            "path": "{{steps.parallax_clip.path}}",
+            "durationSec": "{{inputs.durationSec}}"
+          }
+        ],
+        "bgmPath": "{{steps.nostalgic_bgm.path}}",
+        "bgmVolume": 0.45
+      }
+    }
+  ],
+  "nextModule": "parallax"
+}

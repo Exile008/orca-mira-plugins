@@ -1,0 +1,95 @@
+{
+  "schemaVersion": 1,
+  "id": "sticker-to-reel",
+  "name": "Sticker Reel",
+  "zhName": "贴纸动态短片",
+  "badge": "REEL",
+  "category": "social",
+  "author": "Craft Flow Official",
+  "version": "1.1.0",
+  "description": "生成透明贴纸套组，自动裁切并排成动态短片。可选 Lyria 4 或 3.5 配乐。",
+  "enDescription": "Generate transparent stickers, slice them into a reel and optionally add music with Lyria 4 or 3.5.",
+  "runtime": "declarative",
+  "inputs": [
+    {
+      "id": "theme",
+      "label": "贴纸套组主题",
+      "enLabel": "Sticker Pack Theme",
+      "type": "textarea",
+      "required": true,
+      "default": "A playful studio shiba inu designer: sipping matcha, sketching on tablet, celebrating launch, taking a cozy break"
+    },
+    {
+      "id": "style",
+      "label": "贴纸工艺风格",
+      "enLabel": "Sticker Finish Style",
+      "type": "select",
+      "default": "diecut-white",
+      "options": [
+        { "value": "diecut-white", "label": "白边模切贴纸", "enLabel": "White Die-Cut Vinyl" },
+        { "value": "holographic", "label": "全息镭射贴纸", "enLabel": "Holographic Foil" },
+        { "value": "handdrawn", "label": "手绘水彩插画", "enLabel": "Hand-Drawn Watercolor" },
+        { "value": "3d-vinyl", "label": "3D 盲盒潮玩", "enLabel": "3D Vinyl Toy" }
+      ]
+    },
+    {
+      "id": "addMusic",
+      "label": "生成配乐并混入短片",
+      "enLabel": "Add music to the reel",
+      "type": "boolean",
+      "default": true
+    },
+    {
+      "id": "musicModel",
+      "label": "配乐模型（API 单独计费，不扣会员积分）",
+      "enLabel": "Music model (API billing, no membership credits)",
+      "type": "select",
+      "required": true,
+      "default": "lyria-3.5",
+      "options": [
+        { "value": "lyria-3.5", "label": "Lyria 3.5 · $0.08/次", "enLabel": "Lyria 3.5 · $0.08 per request" },
+        { "value": "lyria-4", "label": "Lyria 4 · $0.10/次 · 付费 Gemini API", "enLabel": "Lyria 4 · $0.10 per request · Paid Gemini API" }
+      ]
+    },
+    {
+      "id": "musicPrompt",
+      "label": "BGM 配乐风格",
+      "enLabel": "BGM Soundtrack Style",
+      "type": "text",
+      "default": "Upbeat playful lo-fi synth pop with warm Rhodes chords and crisp claps, 108 BPM"
+    }
+  ],
+  "steps": [
+    {
+      "id": "pack",
+      "action": "nb3.stickers",
+      "args": {
+        "prompt": "{{inputs.theme}}",
+        "count": 4,
+        "style": "{{inputs.style}}",
+        "imageSize": "1K"
+      }
+    },
+    {
+      "id": "bgm",
+      "action": "audio.music",
+      "when": "{{inputs.addMusic}}",
+      "args": {
+        "model": "{{inputs.musicModel}}",
+        "prompt": "{{inputs.musicPrompt}}",
+        "mood": "playful upbeat",
+        "bpm": 108
+      }
+    },
+    {
+      "id": "reel",
+      "action": "timeline.render",
+      "args": {
+        "useProjectStickers": true,
+        "bgmPath": "{{steps.bgm.path}}",
+        "transitionSec": 0.35
+      }
+    }
+  ],
+  "nextModule": "timeline"
+}

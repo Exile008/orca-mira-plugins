@@ -1,0 +1,82 @@
+{
+  "schemaVersion": 1,
+  "id": "ecommerce-studio",
+  "name": "Product Studio",
+  "zhName": "电商棚拍换景",
+  "badge": "SHOP",
+  "category": "ecommerce",
+  "author": "Craft Flow Official",
+  "version": "1.0.0",
+  "description": "上传商品随手拍，自动精抠透明 RGBA 主体并重建高端棚拍光影背景（暖石灰泥 / 曜石暗棚 / 温润胡桃木），一键 Polish 补全真实接触阴影。",
+  "runtime": "declarative",
+  "inputs": [
+    {
+      "id": "imagePath",
+      "label": "商品原始图片路径",
+      "type": "image",
+      "required": true,
+      "placeholder": "上传或选择需要棚拍换景的商品图"
+    },
+    {
+      "id": "scenePreset",
+      "label": "棚拍布景与光影风格",
+      "type": "select",
+      "default": "warm limestone architectural pedestal with soft directional morning sunlight and delicate botanical shadow",
+      "options": [
+        { "value": "warm limestone architectural pedestal with soft directional morning sunlight and delicate botanical shadow", "label": "暖石灰泥极简台座 · 晨光树影" },
+        { "value": "dark obsidian studio tabletop with dramatic amber rim lighting and subtle matte reflection", "label": "曜石暗棚高定台面 · 琥珀轮廓光" },
+        { "value": "natural walnut wood table beside warm linen curtain with soft editorial daylight", "label": "温润胡桃木桌面 · 自然杂志柔光" },
+        { "value": "clean cream plaster gallery niche with soft diffused museum top light", "label": "米白美术馆壁龛 · 柔和漫射顶光" }
+      ]
+    },
+    {
+      "id": "extraDirection",
+      "label": "额外场景细节补充（可选）",
+      "type": "text",
+      "default": "",
+      "placeholder": "如：旁边放半颗切开的橙子，保持产品标签文字绝对清晰"
+    },
+    {
+      "id": "imageSize",
+      "label": "输出分辨率",
+      "type": "select",
+      "default": "2K",
+      "options": [
+        { "value": "2K", "label": "2K 高清商拍推荐" },
+        { "value": "1K", "label": "1K 快速预览" }
+      ]
+    }
+  ],
+  "steps": [
+    {
+      "id": "extract_product",
+      "action": "nb3.extract",
+      "args": {
+        "imagePath": "{{inputs.imagePath}}",
+        "layerCount": 2,
+        "imageSize": "1K",
+        "title": "商拍 · 产品换景",
+        "prompt": "Isolate the main commercial product onto a razor-sharp transparent RGBA foreground layer while preserving every logo, texture, and specular highlight."
+      }
+    },
+    {
+      "id": "replace_bg",
+      "action": "nb3.edit",
+      "args": {
+        "layerIndex": 0,
+        "operation": "prompt_edit",
+        "targetSize": "{{inputs.imageSize}}",
+        "prompt": "Replace this entire background with an editorial commercial photography studio backdrop: {{inputs.scenePreset}}. {{inputs.extraDirection}} Leave clean space in the center for the hero product."
+      }
+    },
+    {
+      "id": "polish_final",
+      "action": "nb3.polish",
+      "args": {
+        "imageSize": "{{inputs.imageSize}}",
+        "prompt": "Unify commercial studio lighting, add physically grounded contact shadow beneath the product onto the pedestal, match subtle bounce light, keep product text and edges tack-sharp."
+      }
+    }
+  ],
+  "nextModule": "extract"
+}
