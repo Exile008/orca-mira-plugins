@@ -12,6 +12,7 @@ import type { OrcaWorkerApi } from 'orca/worker'
 import { createMuseBridge, type MuseBridge } from './muse-bridge.mjs'
 import { decideOpenAction } from './open-policy.mjs'
 import { CONFIG_DIR as DEFAULT_CONFIG_DIR, resolvePaths } from './paths.mjs'
+import { resolveSafeSavePath, sanitizeFileName } from './safe-path.mjs'
 import type { MuseBootstrapResult, MuseEnginePref, MuseHistoryResult, MuseSendResult, MuseSyncResult, OrcaDispatchTargets } from './protocol'
 
 const execFileAsync = promisify(execFile)
@@ -28,6 +29,43 @@ function userPaths(): ReturnType<typeof resolvePaths> {
   return cachedPaths
 }
 const DEFAULT_CHUNK_BYTES = 36 * 1024 // 36 KiB raw -> 48 KiB base64 (safely under 64 KiB IPC cap)
+// Orca's host API takes an agent prompt of at most 4096 characters.
+const HOST_PROMPT_MAX = 4000
+// Past this, a local dispatch hands the agent a file instead of a huge argv.
+const LOCAL_PROMPT_MAX = 12000
+const DISPATCH_AGENTS = ['claude', 'codex', 'antigravity', 'gemini', 'opencode']
+const TEXT_EXTS = new Set(['.md', '.markdown', '.txt', '.json', '.yaml', '.yml', '.csv', '.html', '.py', '.js', '.ts', '.css', '.sql', '.xml'])
+
+export interface DispatchAttachment { label?: string; name?: string; path: string; mimeType?: string; size?: number }
+export interface DispatchFile { label: string; name: string; sandboxPath: string; localPath: string | null; text: string | null; error?: string }
+
+// The prompt an Orca agent gets: the request, the Muse text, then each file
+// Muse produced. Text files are inlined; others are named with their local
+// copy, which a remote host cannot read (it is told so).
+export function buildDispatchPrompt(text: string, note: string, files: DispatchFile[], remote: boolean): string {
+  const body = String(text || '').trim()
+  const head = note && note.trim()
+    ? `${note.trim()}\n\n--- 来自浏览器版 Muse 的参考内容 ---`
+    : '请基于以下来自 Muse 的方案/内容继续执行：'
+  const parts = [head]
+  if (body) parts.push(body)
+  for (const f of files) {
+    const where = f.localPath ? (remote ? `（已存到发起派发的电脑：${f.localPath}，远程主机无法直接读取）` : `（本机路径：${f.localPath}）`) : ''
+    if (f.text != null) {
+      parts.push(`--- Muse 生成的文件：${f.label}（${f.name}）${remote ? '' : where} ---\n${f.text.trim()}\n--- 文件结束 ---`)
+    } else {
+      parts.push(`--- Muse 生成的文件：${f.label}（${f.name}）${f.error ? `，同步失败：${f.error}` : where} ---`)
+    }
+  }
+  return parts.join('\n\n')
+}
+
+// Cuts a prompt to `max` characters, saying where the whole text is.
+export function clipPrompt(prompt: string, max: number, whereFull: string): string {
+  if (prompt.length <= max) return prompt
+  const tail = `\n\n…（内容过长已截断，原文共 ${prompt.length} 字${whereFull ? `；完整内容：${whereFull}` : ''}）`
+  return prompt.slice(0, Math.max(0, max - tail.length)) + tail
+}
 
 export type OrcaCliRunner = (args: string[], timeoutMs?: number) => Promise<{ ok: boolean; data?: any; code?: string }>
 
@@ -105,6 +143,8 @@ export interface WorkerOptions {
   systemOpen?: (args: string[]) => Promise<void>
   /** Where downloaded media and sandbox files are cached; defaults to <dataDir>/media-cache. */
   mediaCacheDir?: string
+  /** Where dispatched Muse files are saved (<downloadDir>/Muse); defaults to the configured download dir. */
+  downloadDir?: string
 }
 
 export function registerWorkerHandlers(orca: OrcaWorkerApi, options: WorkerOptions = {}): void {
@@ -115,6 +155,7 @@ export function registerWorkerHandlers(orca: OrcaWorkerApi, options: WorkerOptio
   // the browser profile (MUSE_BROWSER_DATA_DIR), so an external disk takes them.
   // Resolved on first use so the user's config is only read when needed.
   const mediaCacheDir = (): string => options.mediaCacheDir || userPaths().mediaCacheDir
+  const downloadDir = (): string => options.downloadDir || userPaths().downloadDir
   const systemOpen = options.systemOpen || (async (args: string[]) => { await execFileAsync('open', args, { timeout: 6000 }) })
   let cachedSelfPluginKey: string | null = null
   let activeRunningSessionId: string | null = null
@@ -752,34 +793,125 @@ export function registerWorkerHandlers(orca: OrcaWorkerApi, options: WorkerOptio
       seen.add(t.id)
       terminals.push({ id: t.id, title: String(t.title || 'Terminal'), agent: 'terminal' })
     }
+    const hostId = ws?.hostId ? String(ws.hostId) : null
+    const saved = await orca.storage.get('dispatchAgent').catch(() => null)
+    const agents = [...new Set([...DISPATCH_AGENTS, ...(agentsRes?.agents || []).map((a: any) => String(a?.agent || '')).filter((a: string) => /^[a-z0-9_-]{1,40}$/i.test(a))])]
     return {
       workspaceId: focused?.workspaceId || null,
       workspaceName: focused?.displayName || ws?.name || null,
       workspacePath: ws?.path || null,
+      hostId,
+      isRemote: Boolean(hostId && hostId !== 'local'),
+      agent: typeof saved === 'string' && saved ? saved : 'claude',
+      agents,
       terminals,
     }
   })
 
-  orca.panels.handle('muse.dispatch', async ({ text, note, mode, terminalId, workspaceId, workspacePath }) => {
-    const cleanReply = String(text || '').trim()
-    if (!cleanReply) return { ok: false }
-    const prompt = note && note.trim()
-      ? `${note.trim()}\n\n--- 来自浏览器版 Muse 的参考内容 ---\n${cleanReply}`
-      : `请基于以下来自 Muse 的方案/内容继续执行：\n\n${cleanReply}`
+  async function findWorkspace(workspaceId?: string, workspacePath?: string): Promise<any | null> {
+    const wsRes = await orca.host.call('workspace.list').catch(() => null)
+    const rows = wsRes?.workspaces || []
+    return rows.find((w: any) => workspaceId && w.id === workspaceId) || rows.find((w: any) => workspacePath && w.path === workspacePath) || null
+  }
 
-    if (mode === 'terminal' && terminalId) {
-      const res = await orca.host.call('terminal.sendText', { terminalId, text: prompt, enter: true })
-      return { ok: Boolean(res?.accepted) }
+  // Pulls each Muse file into <Downloads>/Muse (the same folder muse_read_file
+  // uses); text files up to 64 KiB come back as text for the prompt.
+  async function collectDispatchFiles(attachments: DispatchAttachment[]): Promise<DispatchFile[]> {
+    const saveDir = join(downloadDir(), 'Muse')
+    const out: DispatchFile[] = []
+    for (const a of (Array.isArray(attachments) ? attachments : []).slice(0, 8)) {
+      const sandboxPath = String(a?.path || '').trim()
+      if (!sandboxPath) continue
+      const name = sanitizeFileName(basename(sandboxPath.replace(/^sandbox:\/\//i, '')))
+      const label = String(a?.label || name)
+      const wantText = TEXT_EXTS.has(extname(name).toLowerCase()) || /^text\/|markdown|json/.test(String(a?.mimeType || ''))
+      try {
+        await mkdir(saveDir, { recursive: true })
+        const destPath = await resolveSafeSavePath({ baseDir: saveDir, requested: undefined, defaultName: name })
+        const res = await bridge.readSandboxFile({ sandboxPath, destPath, baseDir: saveDir, wantText })
+        if (!res.ok) {
+          out.push({ label, name, sandboxPath, localPath: null, text: null, error: res.error || '同步失败' })
+          continue
+        }
+        out.push({ label, name, sandboxPath, localPath: destPath, text: wantText && typeof res.text === 'string' ? res.text : null })
+      } catch (err: any) {
+        out.push({ label, name, sandboxPath, localPath: null, text: null, error: String(err?.message || err) })
+      }
     }
-    if (mode === 'chat' && (workspaceId || workspacePath)) {
-      const selector = workspacePath ? `path:${workspacePath}` : String(workspaceId)
-      const res = await orcaCli(
-        ['agent', 'launch', '--agent', 'antigravity', '--worktree', selector, '--surface', 'chat', '--prompt', prompt, '--focus', '--json'],
-        20000
-      )
-      return { ok: res.ok }
+    return out
+  }
+
+  // A long local prompt goes into a file the agent is asked to read.
+  async function spillPromptToFile(prompt: string): Promise<string> {
+    const dir = join(downloadDir(), 'Muse', 'dispatch')
+    await mkdir(dir, { recursive: true })
+    const file = join(dir, `muse-dispatch-${new Date().toISOString().replace(/[:.]/g, '-')}.md`)
+    await writeFile(file, prompt, 'utf8')
+    return file
+  }
+
+  orca.panels.handle('muse.dispatch', async ({ text, note, mode, terminalId, workspaceId, workspacePath, attachments, agent }: any) => {
+    const cleanReply = String(text || '').trim()
+    const atts: DispatchAttachment[] = Array.isArray(attachments) ? attachments : []
+    if (!cleanReply && !atts.length) return { ok: false, error: '没有可派发的内容' }
+
+    const ws = await findWorkspace(workspaceId, workspacePath)
+    const hostId = ws?.hostId ? String(ws.hostId) : 'local'
+    // A workspace on an SSH host or a paired Orca server: the local `orca`
+    // CLI and local file paths do not reach it, only the host API does.
+    const remote = hostId !== 'local'
+    const files = await collectDispatchFiles(atts)
+    let prompt = buildDispatchPrompt(cleanReply, String(note || ''), files, remote)
+
+    const chosenAgent = typeof agent === 'string' && /^[a-z0-9_-]{1,40}$/i.test(agent)
+      ? agent
+      : String((await orca.storage.get('dispatchAgent').catch(() => null)) || 'claude')
+    if (agent) void orca.storage.set('dispatchAgent', chosenAgent).catch(() => {})
+
+    let spilled: string | null = null
+    if (!remote && prompt.length > LOCAL_PROMPT_MAX) {
+      spilled = await spillPromptToFile(prompt).catch(() => null)
+      if (spilled) prompt = `${String(note || '').trim() || '请基于 Muse 的方案/内容继续执行。'}\n\n完整内容（含 Muse 生成的文件）在本机文件：${spilled}\n请先读取该文件再开始。`
     }
-    return { ok: false }
+    const failed = files.filter((f) => f.error).map((f) => f.name)
+    const notes: string[] = []
+    if (files.length) notes.push(`附带 ${files.length - failed.length}/${files.length} 个文件`)
+    if (failed.length) notes.push(`未同步：${failed.join('、')}`)
+
+    try {
+      if (mode === 'terminal' && terminalId) {
+        const res = await orca.host.call('terminal.sendText', {
+          terminalId,
+          text: remote ? clipPrompt(prompt, LOCAL_PROMPT_MAX, 'Muse 对话原文') : prompt,
+          enter: true,
+        })
+        return { ok: Boolean(res?.accepted), note: notes.join('，'), error: res?.accepted ? undefined : '终端没有接收' }
+      }
+      if (mode !== 'chat' || !(ws || workspaceId || workspacePath)) return { ok: false, error: '没有找到目标工作区' }
+
+      if (!remote) {
+        const selector = workspacePath || ws?.path ? `path:${workspacePath || ws?.path}` : `id:${workspaceId}`
+        const res = await orcaCli(
+          ['agent', 'launch', '--agent', chosenAgent, '--worktree', selector, '--surface', 'chat', '--prompt', prompt, '--focus', '--json'],
+          30000
+        )
+        if (res.ok) return { ok: true, note: notes.join('，') }
+        orca.log(`dispatch: orca agent launch failed (${res.code}), falling back to host agent.launch`)
+      }
+      const id = ws?.id || workspaceId
+      if (!id) return { ok: false, error: '远程工作区缺少 workspaceId' }
+      const res = await orca.host.call('agent.launch', {
+        workspaceId: id,
+        agent: chosenAgent,
+        prompt: clipPrompt(prompt, HOST_PROMPT_MAX, spilled || (remote ? 'Muse 对话原文' : '')),
+      })
+      if (prompt.length > HOST_PROMPT_MAX) notes.push('内容超过 4000 字已截断')
+      return { ok: Boolean(res?.terminalId), note: notes.join('，') }
+    } catch (err: any) {
+      const msg = String(err?.message || err || '派发失败')
+      orca.log(`dispatch failed on host ${hostId}: ${msg}`)
+      return { ok: false, error: msg }
+    }
   })
 }
 

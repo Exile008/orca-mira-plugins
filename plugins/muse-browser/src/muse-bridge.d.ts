@@ -111,5 +111,6 @@ export interface MuseBridge {
 }
 
 export function createMuseBridge(options?: MuseBridgeOptions): MuseBridge
-export function cleanMuseText(raw: string): string
+export function cleanMuseText(raw: string, widgetTexts?: Record<string, string> | null): string
+export function extractWidgets(m: any): { texts: Record<string, string>; choices: { widgetId: string; kind: string; options: string[] }[]; attachments: import('./protocol').MuseAttachment[] }
 export function describeNoComposer(data?: { isLoggedIn?: boolean; lang?: string; path?: string; url?: string }): string

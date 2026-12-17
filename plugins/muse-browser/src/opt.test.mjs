@@ -1009,3 +1009,69 @@ test('attaching after a cold-start wait re-verifies the instance; a future start
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('interactive cards: option widgets become choices, file presentations become attachments', async () => {
+  const runner = fakeRunner()
+  runner.state.msgs = [
+    {
+      id: 'a-opt',
+      role: 'assistant',
+      content: '要不要转成固定预检？\n\n[[hatch_widget:widget-1]]',
+      widgets: [{ widgetId: 'widget-1', kind: 'option', displayText: '转 / 不转', data: { options: ['转成每日固定预检', '不用'] } }],
+    },
+    {
+      id: 'a-file',
+      role: 'assistant',
+      content: '',
+      presentations: [
+        { presentationId: 'widget-f', kind: 'file', displayText: '补齐方案', data: { file: { path: 'sandbox://workspace/p/plan.md', label: '补齐方案', mime: 'text/markdown', byteLen: 1948 } } },
+        { presentationId: 'widget-i', kind: 'file', data: { file: { path: 'sandbox://workspace/p/cover.png', label: '封面', mime: 'image/png', byteLen: 10 } } },
+      ],
+    },
+    { id: 'a-unknown', role: 'assistant', content: 'x [[hatch_widget:widget-zz]]' },
+  ]
+  const bridge = createMuseBridge({ headlessBrowser: runner, enginePref: 'headless' })
+  const res = await bridge.readHistory({ isPrimary: true, limit: 10 })
+  const opt = res.messages.find((m) => m.id === 'a-opt')
+  assert.deepEqual(opt.choices[0].options, ['转成每日固定预检', '不用'])
+  assert.match(opt.content, /- 转成每日固定预检/)
+  assert.doesNotMatch(opt.content, /hatch_widget/)
+  const file = res.messages.find((m) => m.id === 'a-file')
+  assert.ok(file, 'a message carrying only a file card is kept')
+  assert.equal(file.attachments.length, 1)
+  assert.equal(file.attachments[0].path, 'sandbox://workspace/p/plan.md')
+  assert.equal(file.attachments[0].name, 'plan.md')
+  assert.equal(file.media.length, 1, 'an image file card is shown as media')
+  assert.equal(file.media[0].kind, 'image')
+  assert.match(res.messages.find((m) => m.id === 'a-unknown').content, /\[Muse 交互卡片\]/)
+})
+
+test('new chat opens the side-chats panel when "New side chat" is not mounted yet', async () => {
+  const runner = fakeRunner()
+  const scripts = []
+  const orig = runner.evaluate
+  runner.evaluate = async (js) => {
+    if (js.includes('hatch-chat-compose')) {
+      scripts.push(js)
+      // Run the real in-page script against a page whose compose button only
+      // appears once the chat switcher has been clicked.
+      let opened = false
+      let composeClicked = false
+      const compose = { getAttribute: (k) => (k === 'aria-label' ? 'New side chat' : null), click: () => { composeClicked = true } }
+      const trigger = { click: () => { opened = true } }
+      const document = {
+        querySelector: (sel) => (sel.includes('hatch-chat-compose') ? (opened ? compose : null) : sel.includes('hatch-chat-switcher-trigger') ? trigger : null),
+        querySelectorAll: () => (opened ? [compose] : []),
+      }
+      const fn = new Function('document', 'location', 'indexedDB', 'return ' + js)
+      const value = await fn(document, { pathname: '/' }, undefined)
+      assert.equal(composeClicked, true)
+      return { value, page: {} }
+    }
+    return orig(js)
+  }
+  const bridge = createMuseBridge({ headlessBrowser: runner, enginePref: 'headless', waitPollMs: 10, waitSegmentMs: 300 })
+  const res = await bridge.sendMessage({ newChat: true, text: 'hi' })
+  assert.equal(scripts.length, 1)
+  assert.notEqual(res.error, '没找到 Muse 的「新建对话」按钮，没有发送')
+})
