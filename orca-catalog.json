@@ -19,6 +19,57 @@
       ],
       "releases": [
         {
+          "version": "0.8.3",
+          "commit": "36df57fd87e3600bf86c725e15872c2d925c5fe5",
+          "contentHash": "daf33b7c891ee1f4c59313d4a1134eee69d00de850e40a04ef29710415df4393",
+          "execution": "trusted-worker",
+          "minimumOrca": "1.4.291",
+          "name": "Muse (Unofficial)",
+          "contributes": [
+            {
+              "kind": "panels",
+              "name": "Muse (Unofficial)"
+            },
+            {
+              "kind": "commands",
+              "name": "打开 Muse 面板 (非官方)"
+            },
+            {
+              "kind": "keybindings",
+              "name": "Mod+Shift+M",
+              "detail": "muse-browser.openPanel"
+            },
+            {
+              "kind": "customEditors",
+              "name": "Muse 工作台 (非官方)",
+              "detail": ".musechat"
+            },
+            {
+              "kind": "statusBarItems",
+              "name": "Muse (非官方)"
+            },
+            {
+              "kind": "mcpServers",
+              "name": "muse-browser",
+              "detail": "node -e const f=require('fs'),p=require('path'),h=require('os').homedir();const dirs=[p.join(h,'Library','Application Support','orca','plugins'),p.join(h,'.con…"
+            }
+          ],
+          "capabilities": [
+            "storage:own",
+            "workspace:read",
+            "agent:read",
+            "terminal:send",
+            "agent:launch",
+            "notifications:show"
+          ],
+          "fileTypes": [
+            "musechat"
+          ],
+          "editorFileTypes": [
+            "musechat"
+          ]
+        },
+        {
           "version": "0.8.2",
           "commit": "0fa563a7d54be8a13aa751a142510d39c880b83f",
           "contentHash": "44c0206d61011c9eaedf6b74d3da8b40121d116d9fce4476ef26aeb94b5d6e23",
