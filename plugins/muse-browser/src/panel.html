@@ -1299,7 +1299,10 @@
           let dispatchHtml = '';
           if (isAsst && state.dispatchMsgIdx === idx) {
             const t = state.dispatchTargets;
-            const termBtns = (t?.terminals || [])
+            const dc = state.dispatchChats;
+            // A paired server's terminals arrive with its chats; this Orca's own list does not reach them.
+            const termList = t && t.pairedServer ? (dc && !dc.loading ? dc.terminals || [] : []) : (t?.terminals || []);
+            const termBtns = termList
               .slice(0, 4)
               .map((tm) => '<button class="mini-btn" data-send-term="' + esc(tm.id) + '" data-msg-idx="' + idx + '">→ 终端：' + esc(tm.title) + '</button>')
               .join('');
@@ -1308,7 +1311,6 @@
                 ? '<button class="mini-btn" style="background:var(--primary);color:var(--primary-fg);border-color:var(--primary);" data-send-chat="' + idx + '">→ ' + esc(t.workspaceName || '当前项目') + ' 新对话</button>'
                 : '';
             // Agent chats already open in that workspace; the newest is the current one.
-            const dc = state.dispatchChats;
             let existingRow = '';
             if (t && t.workspaceId) {
               if (!dc || dc.loading) {
@@ -1333,7 +1335,9 @@
               '<div class="dispatch-panel">' +
               '<input class="search-input" id="dispatchNoteInput" placeholder="补充一句给 Orca 的要求（可留空）..." />' +
               (attCount ? '<div class="dispatch-files">将连同 ' + attCount + ' 个 Muse 生成的文件一起派发（文本文件内容会直接附上）</div>' : '') +
-              (t && t.isRemote ? '<div class="dispatch-files">目标工作区在远程主机（' + esc(t.hostId || '') + '），将通过 Orca 主机接口启动 ' + esc(t.agent || 'agent') + '</div>' : '') +
+              (t && t.isRemote
+                ? '<div class="dispatch-files">目标工作区在远程' + (t.pairedServer ? ' Orca（' + esc((dc && dc.environment) || '查找中…') + '）' : '主机（' + esc(t.hostId || '') + '）') + '，对话和终端都在那台机器上运行</div>'
+                : '') +
               (existingRow ? '<div class="dispatch-files">派发到已有对话（悬停可看最近回复）</div>' + existingRow : '') +
               (existingRow && chatBtn ? '<div class="dispatch-files">或开一个新对话</div>' : '') +
               '<div class="dispatch-row">' + (chatBtn || '') +
@@ -2067,7 +2071,12 @@
                 .catch(() => null)
                 .then((r) => {
                   if (state.dispatchChats !== ticket) return;
-                  state.dispatchChats = { loading: false, chats: Array.isArray(r?.chats) ? r.chats : [] };
+                  state.dispatchChats = {
+                    loading: false,
+                    chats: Array.isArray(r?.chats) ? r.chats : [],
+                    terminals: Array.isArray(r?.terminals) ? r.terminals : [],
+                    environment: r?.environment || null,
+                  };
                   if (state.dispatchMsgIdx === idx) renderMessages(false);
                 });
             }
@@ -2124,6 +2133,7 @@
           const m = state.messages[idx];
           const note = document.getElementById('dispatchNoteInput')?.value || '';
           const t = state.dispatchTargets;
+          if (t && t.pairedServer) showToast('正在派发…');
           const r = await req('muse.dispatch', {
             text: m?.content || '',
             note,
@@ -2134,7 +2144,7 @@
           }, { timeoutMs: 90000 }).catch((err) => ({ ok: false, error: err?.message }));
           state.dispatchMsgIdx = null;
           renderMessages(false);
-          showToast(r && r.ok ? '已发送到选中终端' : '发送失败' + (r && r.error ? '：' + r.error : ''));
+          showToast(r && r.ok ? '已发送到选中终端' + (r.note ? '（' + r.note + '）' : '') : '发送失败' + (r && r.error ? '：' + r.error : ''));
         }
       });
 

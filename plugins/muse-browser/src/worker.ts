@@ -828,6 +828,7 @@ export function registerWorkerHandlers(orca: OrcaWorkerApi, options: WorkerOptio
     const saved = await orca.storage.get('dispatchAgent').catch(() => null)
     const agents = [...new Set([...DISPATCH_AGENTS, ...(agentsRes?.agents || []).map((a: any) => String(a?.agent || '')).filter((a: string) => /^[a-z0-9_-]{1,40}$/i.test(a))])]
     return {
+      pairedServer: onPairedServer,
       workspaceId: focused?.workspaceId || null,
       workspaceName: focused?.displayName || ws?.name || null,
       workspacePath: ws?.path || null,
@@ -876,13 +877,18 @@ export function registerWorkerHandlers(orca: OrcaWorkerApi, options: WorkerOptio
 
   // Agent chats already open in a workspace, newest first: the first one is
   // what the user was last talking to there ("当前对话").
-  orca.panels.handle('muse.chats', async ({ workspaceId }: any): Promise<{ chats: DispatchChat[]; environment: string | null }> => {
+  orca.panels.handle('muse.chats', async ({ workspaceId }: any): Promise<{ chats: DispatchChat[]; environment: string | null; terminals?: { id: string; title: string; agent: string }[] }> => {
     const id = typeof workspaceId === 'string' ? workspaceId : ''
     if (!id) return { chats: [], environment: null }
     const ws = await findWorkspace(id)
     const env = ws ? null : await findWorkspaceEnvironment(id)
-    const args = ['agent', 'list', ...(env ? ['--environment', env.id] : []), '--worktree', worktreeSelector(id), '--json']
-    const res = await orcaCli(args, 15000).catch(() => null)
+    const where = [...(env ? ['--environment', env.id] : []), '--worktree', worktreeSelector(id)]
+    // This Orca's host API only sees its own terminals: a paired server's
+    // are listed by the CLI, on that server.
+    const [res, termRes] = await Promise.all([
+      orcaCli(['agent', 'list', ...where, '--json'], 15000).catch(() => null),
+      env ? orcaCli(['terminal', 'list', ...where, '--limit', '20', '--json'], 15000).catch(() => null) : Promise.resolve(null),
+    ])
     const agents: any[] = res?.ok && Array.isArray(res.data?.result?.agents) ? res.data.result.agents : []
     const chats = agents
       .filter((a) => a?.kind === 'chat' && typeof a.orcaSessionId === 'string' && a.orcaSessionId)
@@ -896,7 +902,13 @@ export function registerWorkerHandlers(orca: OrcaWorkerApi, options: WorkerOptio
         snippet: String(a.lastAssistantMessage || '').replace(/\s+/g, ' ').trim().slice(0, 60),
         updatedAt: Number(a.updatedAt) || 0,
       }))
-    return { chats, environment: env?.name || null }
+    if (!env) return { chats, environment: null }
+    const rows: any[] = termRes?.ok && Array.isArray(termRes.data?.result?.terminals) ? termRes.data.result.terminals : []
+    const terminals = rows
+      .filter((t) => typeof t?.handle === 'string' && t.handle && t.handle.length <= 1024)
+      .slice(0, 8)
+      .map((t) => ({ id: String(t.handle), title: String(t.title || t.paneTitle || 'Terminal').slice(0, 60), agent: 'terminal' }))
+    return { chats, environment: env.name, terminals }
   })
 
   // Pulls each Muse file into <Downloads>/Muse (the same folder muse_read_file
@@ -942,7 +954,7 @@ export function registerWorkerHandlers(orca: OrcaWorkerApi, options: WorkerOptio
 
     const ws = await findWorkspace(workspaceId, workspacePath)
     // Not in this Orca's list: it may live on a paired Orca server.
-    const env = (mode === 'chat' || mode === 'existing') && !ws && workspaceId ? await findWorkspaceEnvironment(String(workspaceId)) : null
+    const env = (mode === 'chat' || mode === 'existing' || mode === 'terminal') && !ws && workspaceId ? await findWorkspaceEnvironment(String(workspaceId)) : null
     const hostId = env ? `environment:${env.name}` : ws?.hostId ? String(ws.hostId) : 'local'
     // A workspace on an SSH host or a paired Orca server: local file paths do
     // not reach it. SSH hosts go through the host API, paired servers through
@@ -967,6 +979,17 @@ export function registerWorkerHandlers(orca: OrcaWorkerApi, options: WorkerOptio
     if (failed.length) notes.push(`未同步：${failed.join('、')}`)
 
     try {
+      if (mode === 'terminal' && terminalId && env) {
+        if (prompt.length > LOCAL_PROMPT_MAX) notes.push(`内容超过 ${LOCAL_PROMPT_MAX} 字已截断`)
+        const res = await orcaCli(
+          ['terminal', 'send', '--environment', env.id, '--terminal', String(terminalId), '--text', clipPrompt(prompt, LOCAL_PROMPT_MAX, 'Muse 对话原文'), '--enter', '--json'],
+          30000
+        )
+        if (res.ok) return { ok: true, note: [`已发到 ${env.name} 的终端`, ...notes].join('，') }
+        const why = String(res.data?.error?.message || res.code || '未知错误')
+        orca.log(`dispatch: terminal send on ${env.name} failed (${res.code})`)
+        return { ok: false, error: `发送到 ${env.name} 的终端失败：${why}` }
+      }
       if (mode === 'terminal' && terminalId) {
         const res = await orca.host.call('terminal.sendText', {
           terminalId,
