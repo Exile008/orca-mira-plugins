@@ -827,6 +827,7 @@
         messages: [],
         query: '',
         sending: false,
+        sendKey: null, // chat the in-flight send belongs to ('__new__' for a new chat)
         streamingText: '',
         dispatchMsgIdx: null,
         dispatchTargets: null,
@@ -1248,6 +1249,14 @@
         el.sessionSelect.innerHTML = opts.join('') || '<option value="">暂无对话</option>';
       }
 
+      // The chat on screen: a reply or sync result for any other chat must not be drawn here.
+      function viewKey() {
+        return state.isNewChatDraft ? '__new__' : (state.selectedSessionId || null);
+      }
+      function showingSend() {
+        return state.sending && state.sendKey !== null && state.sendKey === viewKey();
+      }
+
       function renderMessages(scrollToBottom) {
         renderStatus();
         if (!state.connected && !state.messages.length) {
@@ -1271,13 +1280,13 @@
             '<div class="empty"><h3>尚未连接到 Muse</h3><p>点顶部状态胶囊可切换「自动 / 日常 Chrome / 后台静默」，或点右上角 ↻ 重试。</p></div>';
           return;
         }
-        if (state.isNewChatDraft && !state.messages.length && !state.sending) {
+        if (state.isNewChatDraft && !state.messages.length && !showingSend()) {
           el.messages.innerHTML =
             '<div class="empty"><h3>新对话</h3><p>输入内容发送后，会在你 Chrome 的 Muse 里开启一个新线程并实时回传结果。</p></div>';
           return;
         }
 
-        if (state.selectedSessionId && !state.isNewChatDraft && !state.sending && state.messages.length) {
+        if (state.selectedSessionId && !state.isNewChatDraft && !showingSend() && state.messages.length) {
           msgCache.set(state.selectedSessionId, state.messages);
         }
         const parts = state.messages.map((m, idx) => {
@@ -1395,7 +1404,7 @@
           );
         });
 
-        if (state.sending) {
+        if (showingSend()) {
           parts.push(
             '<div class="msg assistant">' +
             '<div class="bubble">' +
@@ -1439,6 +1448,8 @@
       async function loadHistory(sessionId, forceLive, silent) {
         const sess = state.sessions.find((s) => s.sessionId === sessionId);
         if (!sess) return;
+        // A background refresh never changes which chat is shown.
+        if (silent && viewKey() !== sessionId) return;
         if (!silent) resetSyncBackoff();
         state.selectedSessionId = sessionId;
         state.isNewChatDraft = false;
@@ -1637,7 +1648,8 @@
             renderStatus();
           }
 
-          if (!state.isNewChatDraft && cur && res.sessionId === cur.sessionId) {
+          // The user may have switched chats while this request was out.
+          if (!state.isNewChatDraft && cur && res.sessionId === cur.sessionId && viewKey() === cur.sessionId) {
             // If Chrome tab is currently on a different thread and our selected thread got newer messages, refresh live quietly
             if (res.transcriptStale && !hasPlayingVideo()) {
               await loadHistory(cur.sessionId, true, true);
@@ -1703,7 +1715,9 @@
 
         el.composerInput.value = '';
         el.composerInput.style.height = 'auto';
+        const sendKey = isNew ? '__new__' : (cur?.sessionId || null);
         state.sending = true;
+        state.sendKey = sendKey;
         state.streamingText = '';
         state.messages = [...state.messages, { id: 'local-' + Date.now(), role: 'user', content: text, createdAt: new Date().toISOString(), isStreaming: false }];
         renderMessages(true);
@@ -1715,18 +1729,28 @@
             newChat: isNew,
             text,
           }, { timeoutMs: 200000 });
+          const stillHere = viewKey() === sendKey;
           state.sending = false;
+          state.sendKey = null;
           state.streamingText = '';
           if (res && res.ok) {
-            state.isNewChatDraft = false;
-            if (res.sessionId) state.selectedSessionId = res.sessionId;
-            if (Array.isArray(res.messages) && res.messages.length) {
-              state.messages = res.messages;
-            } else if (res.reply) {
-              state.messages = [...state.messages, { id: 'asst-' + Date.now(), role: 'assistant', content: res.reply, createdAt: new Date().toISOString(), isStreaming: false }];
+            const gotMsgs = Array.isArray(res.messages) && res.messages.length > 0;
+            if (stillHere) {
+              state.isNewChatDraft = false;
+              if (res.sessionId) state.selectedSessionId = res.sessionId;
+              if (gotMsgs) {
+                state.messages = res.messages;
+              } else if (res.reply) {
+                state.messages = [...state.messages, { id: 'asst-' + Date.now(), role: 'assistant', content: res.reply, createdAt: new Date().toISOString(), isStreaming: false }];
+              }
+              state.lastMessagesSig = computeMessagesSig(state.messages);
+              renderMessages(true);
+            } else {
+              // The user moved to another chat: keep the reply for when they come back.
+              if (res.sessionId && gotMsgs) msgCache.set(res.sessionId, res.messages);
+              else if (res.sessionId) msgCache.delete(res.sessionId);
+              renderStatus();
             }
-            state.lastMessagesSig = computeMessagesSig(state.messages);
-            renderMessages(true);
             // Refresh session list quietly so updated snippet/new thread appears
             void req('muse.sessions', {}).then((sRes) => {
               if (sRes && Array.isArray(sRes.sessions)) {
@@ -1738,13 +1762,17 @@
             }).catch(() => {});
           } else {
             showToast(res?.error || '发送失败');
-            renderMessages(true);
+            if (stillHere) renderMessages(true);
+            else renderStatus();
           }
         } catch (err) {
+          const stillHere = viewKey() === sendKey;
           state.sending = false;
+          state.sendKey = null;
           state.streamingText = '';
           showToast(err?.message || '发送超时或失败');
-          renderMessages(true);
+          if (stillHere) renderMessages(true);
+          else renderStatus();
         }
       }
 
@@ -2064,14 +2092,11 @@
 
       orca.plugin.on('muse.stream', (ev) => {
         if (!ev) return;
+        // Only the panel's own send streams here; its text belongs to that chat.
+        if (!state.sending) return;
         if (ev.isStreaming) {
-          state.sending = true;
           if (ev.text) state.streamingText = ev.text;
-          renderMessages(true);
-        } else if (ev.done) {
-          state.sending = false;
-          state.streamingText = '';
-          renderStatus();
+          if (showingSend()) renderMessages(true);
         }
       });
 
