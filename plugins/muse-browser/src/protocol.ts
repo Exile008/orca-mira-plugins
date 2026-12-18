@@ -99,6 +99,16 @@ export interface MuseSendResult {
   error?: string
 }
 
+/** An Orca agent chat open in the target workspace (from `orca agent list`). */
+export interface DispatchChat {
+  id: string
+  agent: string
+  title: string
+  state: string
+  snippet: string
+  updatedAt: number
+}
+
 export interface OrcaDispatchTargets {
   workspaceId: string | null
   workspaceName: string | null
@@ -227,12 +237,18 @@ declare module 'orca' {
       input?: Record<string, never>
       output: OrcaDispatchTargets
     }
+    'muse.chats': {
+      input: { workspaceId: string }
+      output: { chats: DispatchChat[]; environment: string | null }
+    }
     'muse.dispatch': {
       input: {
         text: string
         note?: string
-        mode: 'terminal' | 'chat'
+        /** chat: a new agent chat; existing: send to the open chat `chatId`. */
+        mode: 'terminal' | 'chat' | 'existing'
         terminalId?: string
+        chatId?: string
         workspaceId?: string
         workspacePath?: string
         attachments?: MuseAttachment[]

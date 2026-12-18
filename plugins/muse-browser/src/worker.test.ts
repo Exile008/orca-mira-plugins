@@ -476,3 +476,69 @@ test('muse.dispatch to a workspace on a paired Orca server launches it there wit
   await worker.request('muse.dispatch', { text: '方案 D', mode: 'chat', workspaceId: wsId })
   assert.equal(cliCalls.some((c) => c[0] === 'worktree'), false)
 })
+
+test('muse.chats lists the open chats newest first and muse.dispatch existing sends into one, here or on a paired server', async () => {
+  const cliCalls: string[][] = []
+  const macWs = 'repo-mac::/Users/me/app'
+  const orcaCli: OrcaCliRunner = async (args) => {
+    cliCalls.push(args)
+    if (args[0] === 'environment') return { ok: true, data: { ok: true, result: { environments: [{ id: 'env-mac', name: 'mac' }] } } }
+    if (args[0] === 'worktree' && args[1] === 'show') {
+      return args.includes(`id:${macWs}`) ? { ok: true, data: { ok: true, result: { worktree: { id: macWs } } } } : { ok: false, code: 'selector_not_found' }
+    }
+    if (args[0] === 'agent' && args[1] === 'list') {
+      return {
+        ok: true,
+        data: { ok: true, result: { agents: [
+          { orcaSessionId: 'old-chat-1', kind: 'chat', agent: 'codex', state: 'done', title: 'Demo', lastAssistantMessage: 'old', updatedAt: 100 },
+          { kind: 'terminal', agent: 'claude', state: 'working', updatedAt: 999 },
+          { orcaSessionId: 'new-chat-2', kind: 'chat', agent: 'claude', state: 'working', title: 'Demo', lastAssistantMessage: '最新的回复\n第二行', updatedAt: 500 },
+        ] } },
+      }
+    }
+    if (args[0] === 'agent' && args[1] === 'send') return { ok: true, data: { ok: true, result: { requestId: 'r1' } } }
+    return { ok: true, data: { ok: true } }
+  }
+  const host = mockHost({
+    results: {
+      'statusBar.update': { ok: true },
+      'workspace.readContext': { workspaceId: 'ws-1', branch: 'main', displayName: 'Demo', terminals: [] },
+      'workspace.list': { workspaces: [{ id: 'ws-1', kind: 'folder', name: 'Demo', path: '/tmp/demo', branch: 'main', hostId: 'local' }], truncated: false },
+      'agents.list': { agents: [] },
+    },
+  })
+  const mod = {
+    default(orca: OrcaWorkerApi) {
+      registerWorkerHandlers(orca, { bridge: createFakeBridge(), orcaCli, writeMcpPointer: false, configDir: TEST_CONFIG_DIR })
+    },
+  }
+  const worker = await mountWorker(mod, { host })
+
+  const listed: any = await worker.request('muse.chats', { workspaceId: 'ws-1' })
+  assert.deepEqual(listed.chats.map((c: any) => c.id), ['new-chat-2', 'old-chat-1'], 'chats only, newest first')
+  assert.equal(listed.chats[0].snippet, '最新的回复 第二行')
+  assert.equal(listed.environment, null)
+  assert.deepEqual(cliCalls.find((c) => c[1] === 'list'), ['agent', 'list', '--worktree', 'id:ws-1', '--json'])
+
+  const res: any = await worker.request('muse.dispatch', { text: '方案 E', note: '照做', mode: 'existing', chatId: 'new-chat-2', workspaceId: 'ws-1' })
+  assert.equal(res.ok, true, JSON.stringify(res))
+  const send = cliCalls.find((c) => c[0] === 'agent' && c[1] === 'send')!
+  assert.equal(send[2], 'orca_session_id:new-chat-2')
+  assert.match(send[send.indexOf('--text') + 1], /方案 E/)
+  assert.equal(send.includes('--environment'), false)
+  assert.equal(cliCalls.some((c) => c[1] === 'launch'), false, 'no new chat is started')
+
+  // On a paired server: listed and sent there.
+  cliCalls.length = 0
+  const macList: any = await worker.request('muse.chats', { workspaceId: macWs })
+  assert.equal(macList.environment, 'mac')
+  const macListCall = cliCalls.find((c) => c[0] === 'agent' && c[1] === 'list')!
+  assert.equal(macListCall[macListCall.indexOf('--environment') + 1], 'env-mac')
+  const macRes: any = await worker.request('muse.dispatch', { text: '方案 F', mode: 'existing', chatId: 'new-chat-2', workspaceId: macWs })
+  assert.equal(macRes.ok, true, JSON.stringify(macRes))
+  const macSend = cliCalls.find((c) => c[0] === 'agent' && c[1] === 'send')!
+  assert.deepEqual(macSend.slice(0, 5), ['agent', 'send', '--environment', 'env-mac', 'orca_session_id:new-chat-2'])
+
+  const bad: any = await worker.request('muse.dispatch', { text: 'x', mode: 'existing', chatId: '', workspaceId: 'ws-1' })
+  assert.equal(bad.ok, false)
+})

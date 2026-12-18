@@ -831,6 +831,7 @@
         streamingText: '',
         dispatchMsgIdx: null,
         dispatchTargets: null,
+        dispatchChats: null, // { loading, chats } for the open dispatch menu
         posters: new Map(), // mediaKey -> dataUrl
         posterPending: new Set(),
         loadedMedia: new Map(), // mediaKey -> { cacheKey, blobUrl, dataUrl, bytes, mimeType }
@@ -1306,18 +1307,42 @@
               t && (t.workspaceId || t.workspacePath)
                 ? '<button class="mini-btn" style="background:var(--primary);color:var(--primary-fg);border-color:var(--primary);" data-send-chat="' + idx + '">→ ' + esc(t.workspaceName || '当前项目') + ' 新对话</button>'
                 : '';
+            // Agent chats already open in that workspace; the newest is the current one.
+            const dc = state.dispatchChats;
+            let existingRow = '';
+            if (t && t.workspaceId) {
+              if (!dc || dc.loading) {
+                existingRow = '<div class="dispatch-row"><span class="msg-time">正在读取该工作区的对话…</span></div>';
+              } else if (dc.chats.length) {
+                existingRow =
+                  '<div class="dispatch-row">' +
+                  dc.chats.slice(0, 5).map((c, i) =>
+                    '<button class="mini-btn"' + (i === 0 ? ' style="border-color:var(--primary);"' : '') +
+                    ' title="' + esc(c.snippet || c.title || '') + '" data-send-existing="' + esc(c.id) + '" data-msg-idx="' + idx + '">→ ' +
+                    (i === 0 ? '当前对话：' : '') + esc(c.agent) + ' · ' + esc(formatAgo(c.updatedAt)) +
+                    (c.state === 'working' ? ' · 进行中' : '') +
+                    (c.snippet ? ' · ' + esc(c.snippet.slice(0, 18)) : '') + '</button>'
+                  ).join('') +
+                  '</div>';
+              } else {
+                existingRow = '<div class="dispatch-row"><span class="msg-time">该工作区还没有 Agent 对话，可派发到新对话</span></div>';
+              }
+            }
             const attCount = Array.isArray(m.attachments) ? m.attachments.length : 0;
             dispatchHtml =
               '<div class="dispatch-panel">' +
               '<input class="search-input" id="dispatchNoteInput" placeholder="补充一句给 Orca 的要求（可留空）..." />' +
               (attCount ? '<div class="dispatch-files">将连同 ' + attCount + ' 个 Muse 生成的文件一起派发（文本文件内容会直接附上）</div>' : '') +
               (t && t.isRemote ? '<div class="dispatch-files">目标工作区在远程主机（' + esc(t.hostId || '') + '），将通过 Orca 主机接口启动 ' + esc(t.agent || 'agent') + '</div>' : '') +
+              (existingRow ? '<div class="dispatch-files">派发到已有对话（悬停可看最近回复）</div>' + existingRow : '') +
+              (existingRow && chatBtn ? '<div class="dispatch-files">或开一个新对话</div>' : '') +
+              '<div class="dispatch-row">' + (chatBtn || '') +
               (chatBtn && t && Array.isArray(t.agents) && t.agents.length
-                ? '<div class="dispatch-row"><span class="dispatch-files">新对话使用</span><select class="search-input" id="dispatchAgentSel" style="width:auto;padding:2px 6px;">' +
+                ? '<span class="dispatch-files">使用</span><select class="search-input" id="dispatchAgentSel" style="width:auto;padding:2px 6px;">' +
                   t.agents.map((a) => '<option value="' + esc(a) + '"' + (a === t.agent ? ' selected' : '') + '>' + esc(a) + '</option>').join('') +
-                  '</select></div>'
+                  '</select>'
                 : '') +
-              '<div class="dispatch-row">' + (chatBtn || '') + termBtns + (!chatBtn && !termBtns ? '<span class="msg-time">未检测到活动工作区</span>' : '') + '</div>' +
+              termBtns + (!chatBtn && !termBtns ? '<span class="msg-time">未检测到活动工作区</span>' : '') + '</div>' +
               '</div>';
           }
           const mediaItems = Array.isArray(m.media) ? m.media : [];
@@ -2033,9 +2058,42 @@
             state.dispatchMsgIdx = null;
           } else {
             state.dispatchMsgIdx = idx;
+            state.dispatchChats = null;
             state.dispatchTargets = await req('muse.targets', {}).catch(() => null);
+            const wsId = state.dispatchTargets?.workspaceId;
+            if (wsId) {
+              const ticket = (state.dispatchChats = { loading: true, chats: [] });
+              void req('muse.chats', { workspaceId: wsId }, { timeoutMs: 40000 })
+                .catch(() => null)
+                .then((r) => {
+                  if (state.dispatchChats !== ticket) return;
+                  state.dispatchChats = { loading: false, chats: Array.isArray(r?.chats) ? r.chats : [] };
+                  if (state.dispatchMsgIdx === idx) renderMessages(false);
+                });
+            }
           }
           renderMessages(false);
+          return;
+        }
+        const sendExisting = e.target.closest('[data-send-existing]');
+        if (sendExisting) {
+          const idx = Number(sendExisting.getAttribute('data-msg-idx'));
+          const m = state.messages[idx];
+          const note = document.getElementById('dispatchNoteInput')?.value || '';
+          const t = state.dispatchTargets;
+          showToast('正在派发…');
+          const r = await req('muse.dispatch', {
+            text: m?.content || '',
+            note,
+            mode: 'existing',
+            chatId: sendExisting.getAttribute('data-send-existing'),
+            workspaceId: t?.workspaceId || undefined,
+            workspacePath: t?.workspacePath || undefined,
+            attachments: m?.attachments || undefined,
+          }, { timeoutMs: 90000 }).catch((err) => ({ ok: false, error: err?.message }));
+          state.dispatchMsgIdx = null;
+          renderMessages(false);
+          showToast(r && r.ok ? '已发送到所选对话' + (r.note ? '（' + r.note + '）' : '') : '派发失败' + (r && r.error ? '：' + r.error : ''));
           return;
         }
         const sendChat = e.target.closest('[data-send-chat]');
