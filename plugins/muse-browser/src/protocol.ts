@@ -116,6 +116,8 @@ export interface OrcaDispatchTargets {
   /** `local`, `ssh:…` or `runtime:…` (a paired Orca server). */
   hostId?: string | null
   isRemote?: boolean
+  /** The workspace is on a paired Orca server: its terminals come from `muse.chats`. */
+  pairedServer?: boolean
   /** Agent a new chat is launched with, and the ones on offer. */
   agent?: string
   agents?: string[]
@@ -239,7 +241,7 @@ declare module 'orca' {
     }
     'muse.chats': {
       input: { workspaceId: string }
-      output: { chats: DispatchChat[]; environment: string | null }
+      output: { chats: DispatchChat[]; environment: string | null; terminals?: { id: string; title: string; agent: string }[] }
     }
     'muse.dispatch': {
       input: {

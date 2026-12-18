@@ -542,3 +542,49 @@ test('muse.chats lists the open chats newest first and muse.dispatch existing se
   const bad: any = await worker.request('muse.dispatch', { text: 'x', mode: 'existing', chatId: '', workspaceId: 'ws-1' })
   assert.equal(bad.ok, false)
 })
+
+test('terminals of a workspace on a paired Orca server are listed and written to on that server', async () => {
+  const cliCalls: string[][] = []
+  const macWs = 'repo-mac::/Users/me/app'
+  const orcaCli: OrcaCliRunner = async (args) => {
+    cliCalls.push(args)
+    if (args[0] === 'environment') return { ok: true, data: { ok: true, result: { environments: [{ id: 'env-mac', name: 'mac' }] } } }
+    if (args[0] === 'worktree') return { ok: true, data: { ok: true, result: { worktree: { id: macWs } } } }
+    if (args[0] === 'agent' && args[1] === 'list') return { ok: true, data: { ok: true, result: { agents: [] } } }
+    if (args[0] === 'terminal' && args[1] === 'list') {
+      return { ok: true, data: { ok: true, result: { terminals: [{ handle: 'term_mac_1', title: 'zsh' }, { handle: '', title: 'bad' }] } } }
+    }
+    if (args[0] === 'terminal' && args[1] === 'send') return { ok: true, data: { ok: true, result: {} } }
+    return { ok: true, data: { ok: true } }
+  }
+  const host = mockHost({
+    results: {
+      'statusBar.update': { ok: true },
+      'workspace.readContext': { workspaceId: macWs, branch: 'main', displayName: 'Mac app', terminals: [{ id: 'local-only', title: 'x' }] },
+      'workspace.list': { workspaces: [], truncated: false },
+      'agents.list': { agents: [] },
+      'terminal.sendText': { accepted: true },
+    },
+  })
+  const mod = {
+    default(orca: OrcaWorkerApi) {
+      registerWorkerHandlers(orca, { bridge: createFakeBridge(), orcaCli, writeMcpPointer: false, configDir: TEST_CONFIG_DIR })
+    },
+  }
+  const worker = await mountWorker(mod, { host })
+  const targets: any = await worker.request('muse.targets', {})
+  assert.equal(targets.pairedServer, true)
+
+  const listed: any = await worker.request('muse.chats', { workspaceId: macWs })
+  assert.deepEqual(listed.terminals, [{ id: 'term_mac_1', title: 'zsh', agent: 'terminal' }])
+  const termList = cliCalls.find((c) => c[0] === 'terminal' && c[1] === 'list')!
+  assert.equal(termList[termList.indexOf('--environment') + 1], 'env-mac')
+
+  const res: any = await worker.request('muse.dispatch', { text: '方案 G', mode: 'terminal', terminalId: 'term_mac_1', workspaceId: macWs })
+  assert.equal(res.ok, true, JSON.stringify(res))
+  const send = cliCalls.find((c) => c[0] === 'terminal' && c[1] === 'send')!
+  assert.deepEqual(send.slice(0, 6), ['terminal', 'send', '--environment', 'env-mac', '--terminal', 'term_mac_1'])
+  assert.ok(send.includes('--enter'))
+  assert.match(send[send.indexOf('--text') + 1], /方案 G/)
+  assert.equal(host.callsOf('terminal.sendText').length, 0, 'not sent to a local terminal')
+})
