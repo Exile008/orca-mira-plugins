@@ -822,7 +822,9 @@ export function registerWorkerHandlers(orca: OrcaWorkerApi, options: WorkerOptio
       seen.add(t.id)
       terminals.push({ id: t.id, title: String(t.title || 'Terminal'), agent: 'terminal' })
     }
-    const hostId = ws?.hostId ? String(ws.hostId) : null
+    // Focused but not in this Orca's list: a workspace on a paired Orca server.
+    const onPairedServer = Boolean(focused?.workspaceId && wsRes && !ws)
+    const hostId = ws?.hostId ? String(ws.hostId) : onPairedServer ? '已配对的 Orca 服务器' : null
     const saved = await orca.storage.get('dispatchAgent').catch(() => null)
     const agents = [...new Set([...DISPATCH_AGENTS, ...(agentsRes?.agents || []).map((a: any) => String(a?.agent || '')).filter((a: string) => /^[a-z0-9_-]{1,40}$/i.test(a))])]
     return {
@@ -841,6 +843,35 @@ export function registerWorkerHandlers(orca: OrcaWorkerApi, options: WorkerOptio
     const wsRes = await orca.host.call('workspace.list').catch(() => null)
     const rows = wsRes?.workspaces || []
     return rows.find((w: any) => workspaceId && w.id === workspaceId) || rows.find((w: any) => workspacePath && w.path === workspacePath) || null
+  }
+
+  // Same rule as Orca's own host API: identity:… stays as is, anything else is an id.
+  function worktreeSelector(id: string): string {
+    return id.startsWith('identity:') ? id : `id:${id}`
+  }
+
+  // A workspace on a paired Orca server (`orca environment list`, e.g. a Mac)
+  // has that server's id: neither this Orca's host API nor the local CLI knows
+  // it. Ask each saved server, all at once, which one has it.
+  const workspaceEnvironments = new Map<string, { id: string; name: string }>()
+  async function findWorkspaceEnvironment(workspaceId: string): Promise<{ id: string; name: string } | null> {
+    const known = workspaceEnvironments.get(workspaceId)
+    if (known) return known
+    const list = await orcaCli(['environment', 'list', '--json'], 8000).catch(() => null)
+    const envs: any[] = list?.ok && Array.isArray(list.data?.result?.environments) ? list.data.result.environments : []
+    const selector = worktreeSelector(workspaceId)
+    const hits = await Promise.all(
+      envs
+        .filter((e) => typeof e?.id === 'string' && e.id)
+        .slice(0, 8)
+        .map(async (e) => {
+          const res = await orcaCli(['worktree', 'show', '--environment', e.id, '--worktree', selector, '--json'], 15000).catch(() => null)
+          return res?.ok && res.data?.result?.worktree ? { id: String(e.id), name: String(e.name || e.id) } : null
+        })
+    )
+    const found = hits.find(Boolean) || null
+    if (found) workspaceEnvironments.set(workspaceId, found)
+    return found
   }
 
   // Pulls each Muse file into <Downloads>/Muse (the same folder muse_read_file
@@ -885,9 +916,12 @@ export function registerWorkerHandlers(orca: OrcaWorkerApi, options: WorkerOptio
     if (!cleanReply && !atts.length) return { ok: false, error: '没有可派发的内容' }
 
     const ws = await findWorkspace(workspaceId, workspacePath)
-    const hostId = ws?.hostId ? String(ws.hostId) : 'local'
-    // A workspace on an SSH host or a paired Orca server: the local `orca`
-    // CLI and local file paths do not reach it, only the host API does.
+    // Not in this Orca's list: it may live on a paired Orca server.
+    const env = mode === 'chat' && !ws && workspaceId ? await findWorkspaceEnvironment(String(workspaceId)) : null
+    const hostId = env ? `environment:${env.name}` : ws?.hostId ? String(ws.hostId) : 'local'
+    // A workspace on an SSH host or a paired Orca server: local file paths do
+    // not reach it. SSH hosts go through the host API, paired servers through
+    // `orca agent launch --environment`.
     const remote = hostId !== 'local'
     const files = await collectDispatchFiles(atts)
     let prompt = buildDispatchPrompt(cleanReply, String(note || ''), files, remote)
@@ -918,6 +952,16 @@ export function registerWorkerHandlers(orca: OrcaWorkerApi, options: WorkerOptio
       }
       if (mode !== 'chat' || !(ws || workspaceId || workspacePath)) return { ok: false, error: '没有找到目标工作区' }
 
+      if (env) {
+        const res = await orcaCli(
+          ['agent', 'launch', '--environment', env.id, '--agent', chosenAgent, '--worktree', worktreeSelector(String(workspaceId)), '--surface', 'chat', '--prompt', clipPrompt(prompt, LOCAL_PROMPT_MAX, 'Muse 对话原文'), '--json'],
+          45000
+        )
+        if (prompt.length > LOCAL_PROMPT_MAX) notes.push(`内容超过 ${LOCAL_PROMPT_MAX} 字已截断`)
+        if (res.ok) return { ok: true, note: [`已在 ${env.name} 上启动 ${chosenAgent}`, ...notes].join('，') }
+        orca.log(`dispatch: agent launch on environment ${env.name} failed (${res.code})`)
+        return { ok: false, error: `在 ${env.name} 上启动 ${chosenAgent} 失败：${res.code || '未知错误'}` }
+      }
       if (!remote) {
         const selector = workspacePath || ws?.path ? `path:${workspacePath || ws?.path}` : `id:${workspaceId}`
         const res = await orcaCli(

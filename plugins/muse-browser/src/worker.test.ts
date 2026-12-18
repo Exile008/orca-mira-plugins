@@ -427,3 +427,52 @@ test('muse.dispatch to a workspace on a remote host uses the host API and inline
     rmSync(dl, { recursive: true, force: true })
   }
 })
+
+test('muse.dispatch to a workspace on a paired Orca server launches it there with --environment', async () => {
+  const cliCalls: string[][] = []
+  const wsId = 'repo-mac::/Users/me/app'
+  const orcaCli: OrcaCliRunner = async (args) => {
+    cliCalls.push(args)
+    if (args[0] === 'environment' && args[1] === 'list') {
+      return { ok: true, data: { ok: true, result: { environments: [{ id: 'env-off', name: 'apple' }, { id: 'env-mac', name: 'mac' }] } } }
+    }
+    if (args[0] === 'worktree' && args[1] === 'show') {
+      const env = args[args.indexOf('--environment') + 1]
+      return env === 'env-mac' && args.includes(`id:${wsId}`)
+        ? { ok: true, data: { ok: true, result: { worktree: { id: wsId } } } }
+        : { ok: false, code: env === 'env-off' ? 'remote_runtime_unavailable' : 'selector_not_found' }
+    }
+    return { ok: true, data: { ok: true } }
+  }
+  const host = mockHost({
+    results: {
+      'statusBar.update': { ok: true },
+      'workspace.readContext': { workspaceId: wsId, branch: 'main', displayName: 'Mac app', terminals: [] },
+      'workspace.list': { workspaces: [{ id: 'ws-1', kind: 'folder', name: 'Demo', path: '/tmp/demo', branch: 'main', hostId: 'local' }], truncated: false },
+      'agents.list': { agents: [] },
+    },
+  })
+  const mod = {
+    default(orca: OrcaWorkerApi) {
+      registerWorkerHandlers(orca, { bridge: createFakeBridge(), orcaCli, writeMcpPointer: false, configDir: TEST_CONFIG_DIR })
+    },
+  }
+  const worker = await mountWorker(mod, { host })
+  const targets: any = await worker.request('muse.targets', {})
+  assert.equal(targets.isRemote, true, JSON.stringify(targets))
+
+  const res: any = await worker.request('muse.dispatch', { text: '方案 C', mode: 'chat', workspaceId: wsId, agent: 'claude' })
+  assert.equal(res.ok, true, JSON.stringify(res))
+  assert.match(String(res.note), /mac/)
+  const launch = cliCalls.find((c) => c[0] === 'agent' && c[1] === 'launch')
+  assert.ok(launch, JSON.stringify(cliCalls))
+  assert.equal(launch![launch!.indexOf('--environment') + 1], 'env-mac')
+  assert.equal(launch![launch!.indexOf('--worktree') + 1], `id:${wsId}`)
+  assert.match(launch![launch!.indexOf('--prompt') + 1], /方案 C/)
+  assert.equal(host.callsOf('agent.launch').length, 0, 'the local host API is not asked for a workspace it does not have')
+
+  // Second dispatch reuses the server found the first time.
+  cliCalls.length = 0
+  await worker.request('muse.dispatch', { text: '方案 D', mode: 'chat', workspaceId: wsId })
+  assert.equal(cliCalls.some((c) => c[0] === 'worktree'), false)
+})
