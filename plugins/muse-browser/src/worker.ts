@@ -13,7 +13,7 @@ import { createMuseBridge, type MuseBridge } from './muse-bridge.mjs'
 import { decideOpenAction } from './open-policy.mjs'
 import { CONFIG_DIR as DEFAULT_CONFIG_DIR, resolvePaths } from './paths.mjs'
 import { resolveSafeSavePath, sanitizeFileName } from './safe-path.mjs'
-import type { MuseBootstrapResult, MuseEnginePref, MuseHistoryResult, MuseSendResult, MuseSyncResult, OrcaDispatchTargets } from './protocol'
+import type { MuseBootstrapResult, MuseEnginePref, MuseHistoryResult, MuseSendResult, MuseSyncResult, OrcaDispatchTargets, DispatchChat } from './protocol'
 
 const execFileAsync = promisify(execFile)
 const PLUGIN_ID_SUFFIX = '.muse-browser'
@@ -874,6 +874,31 @@ export function registerWorkerHandlers(orca: OrcaWorkerApi, options: WorkerOptio
     return found
   }
 
+  // Agent chats already open in a workspace, newest first: the first one is
+  // what the user was last talking to there ("当前对话").
+  orca.panels.handle('muse.chats', async ({ workspaceId }: any): Promise<{ chats: DispatchChat[]; environment: string | null }> => {
+    const id = typeof workspaceId === 'string' ? workspaceId : ''
+    if (!id) return { chats: [], environment: null }
+    const ws = await findWorkspace(id)
+    const env = ws ? null : await findWorkspaceEnvironment(id)
+    const args = ['agent', 'list', ...(env ? ['--environment', env.id] : []), '--worktree', worktreeSelector(id), '--json']
+    const res = await orcaCli(args, 15000).catch(() => null)
+    const agents: any[] = res?.ok && Array.isArray(res.data?.result?.agents) ? res.data.result.agents : []
+    const chats = agents
+      .filter((a) => a?.kind === 'chat' && typeof a.orcaSessionId === 'string' && a.orcaSessionId)
+      .sort((a, b) => (Number(b.updatedAt) || 0) - (Number(a.updatedAt) || 0))
+      .slice(0, 6)
+      .map((a) => ({
+        id: String(a.orcaSessionId),
+        agent: String(a.agent || 'agent'),
+        title: String(a.title || a.workspace || '').slice(0, 60),
+        state: String(a.state || ''),
+        snippet: String(a.lastAssistantMessage || '').replace(/\s+/g, ' ').trim().slice(0, 60),
+        updatedAt: Number(a.updatedAt) || 0,
+      }))
+    return { chats, environment: env?.name || null }
+  })
+
   // Pulls each Muse file into <Downloads>/Muse (the same folder muse_read_file
   // uses); text files up to 64 KiB come back as text for the prompt.
   async function collectDispatchFiles(attachments: DispatchAttachment[]): Promise<DispatchFile[]> {
@@ -910,14 +935,14 @@ export function registerWorkerHandlers(orca: OrcaWorkerApi, options: WorkerOptio
     return file
   }
 
-  orca.panels.handle('muse.dispatch', async ({ text, note, mode, terminalId, workspaceId, workspacePath, attachments, agent }: any) => {
+  orca.panels.handle('muse.dispatch', async ({ text, note, mode, terminalId, chatId, workspaceId, workspacePath, attachments, agent }: any) => {
     const cleanReply = String(text || '').trim()
     const atts: DispatchAttachment[] = Array.isArray(attachments) ? attachments : []
     if (!cleanReply && !atts.length) return { ok: false, error: '没有可派发的内容' }
 
     const ws = await findWorkspace(workspaceId, workspacePath)
     // Not in this Orca's list: it may live on a paired Orca server.
-    const env = mode === 'chat' && !ws && workspaceId ? await findWorkspaceEnvironment(String(workspaceId)) : null
+    const env = (mode === 'chat' || mode === 'existing') && !ws && workspaceId ? await findWorkspaceEnvironment(String(workspaceId)) : null
     const hostId = env ? `environment:${env.name}` : ws?.hostId ? String(ws.hostId) : 'local'
     // A workspace on an SSH host or a paired Orca server: local file paths do
     // not reach it. SSH hosts go through the host API, paired servers through
@@ -949,6 +974,20 @@ export function registerWorkerHandlers(orca: OrcaWorkerApi, options: WorkerOptio
           enter: true,
         })
         return { ok: Boolean(res?.accepted), note: notes.join('，'), error: res?.accepted ? undefined : '终端没有接收' }
+      }
+      if (mode === 'existing') {
+        const sessionId = String(chatId || '').replace(/^orca_session_id:/, '')
+        if (!/^[0-9a-z-]{8,80}$/i.test(sessionId)) return { ok: false, error: '没有选中要派发的对话' }
+        const body = remote ? clipPrompt(prompt, LOCAL_PROMPT_MAX, 'Muse 对话原文') : prompt
+        if (remote && prompt.length > LOCAL_PROMPT_MAX) notes.push(`内容超过 ${LOCAL_PROMPT_MAX} 字已截断`)
+        const res = await orcaCli(
+          ['agent', 'send', ...(env ? ['--environment', env.id] : []), `orca_session_id:${sessionId}`, '--text', body, '--json'],
+          30000
+        )
+        if (res.ok) return { ok: true, note: notes.join('，') }
+        const why = String(res.data?.error?.message || res.code || '未知错误')
+        orca.log(`dispatch: agent send to ${sessionId}${env ? ` on ${env.name}` : ''} failed (${res.code})`)
+        return { ok: false, error: `发送到对话失败：${why}` }
       }
       if (mode !== 'chat' || !(ws || workspaceId || workspacePath)) return { ok: false, error: '没有找到目标工作区' }
 
