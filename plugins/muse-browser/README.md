@@ -12,3 +12,4 @@
 - **低开销优化与安全加固（`v0.8.0`，吸收自 MIT 社区衍生版 [`ccyet/orca-grok-muse-plugins`](https://github.com/ccyet/orca-grok-muse-plugins)）**：持久 CDP 连接 + 页面内等待（单次 IPC 传输从 857 KB 降到 ~20 KB）、面板无变更同步从 21.9 KB 降到 221 B、无头浏览器空闲 10 分钟自动回收（~300 MB → 0 MB）、支持在 `~/.config/orca-muse-browser/config.json` 中配置 `dataDir` / `downloadDir` / `proxyServer` 将缓存与 profile 整体移到外置盘。
 - **对话秒开（`v0.8.3`）**：历史记录直接走 muse.ai 自己的只读 `chat.history` 请求，不再让后台页面跳转；最近 30 个对话后台预取，点开即显示；本地缓存 `<dataDir>/history-cache.json`（明文，登录失效或重新登录时自动清空）让面板在后台浏览器启动期间就能先显示内容。
 - **修复对话串台（`v0.8.4`）**：Muse 回复期间切到别的对话、或后台同步/刷新途中切换对话时，不再把其他对话的内容（含正在生成的回复）短暂显示在当前对话里，也不会把选中的对话悄悄拨回去。
+- **派发到已配对的远程 Orca（`v0.8.5`）**：当前工作区在另一台已配对的 Orca 服务器上（如 Mac，`orca environment list` 中可见）时，自动找到它所在的服务器，用 `orca agent launch --environment` 在那台机器上启动 Agent，不再报 “no workspace has this id”。
