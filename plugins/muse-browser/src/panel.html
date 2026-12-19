@@ -603,6 +603,22 @@
     }
     .dispatch-row { display: flex; flex-wrap: wrap; gap: 5px; }
     .dispatch-files { font-size: 11px; color: var(--muted-fg); }
+    .dispatch-note { display: flex; align-items: center; gap: 6px; }
+    .dispatch-note .search-input { flex: 1; min-width: 0; }
+    .dispatch-tip { position: relative; flex: none; }
+    .dispatch-tip-btn {
+      width: 20px; height: 20px; padding: 0; border-radius: 50%;
+      border: 1px solid var(--border); background: transparent; color: var(--muted-fg);
+      font-size: 12px; font-weight: 700; line-height: 1; cursor: help;
+    }
+    .dispatch-tip-body {
+      display: none; position: absolute; top: calc(100% + 6px); right: 0; z-index: 20;
+      width: 260px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px;
+      background: var(--card); color: var(--fg); box-shadow: 0 6px 18px rgba(0, 0, 0, .18);
+      font-size: 11px; line-height: 1.5;
+    }
+    .dispatch-tip-body div + div { margin-top: 5px; }
+    .dispatch-tip:hover .dispatch-tip-body, .dispatch-tip:focus-within .dispatch-tip-body { display: block; }
     .dispatch-chats { display: flex; flex-direction: column; gap: 4px; }
     .dispatch-chats.open { max-height: 260px; overflow-y: auto; }
     .dispatch-chat { display: flex; align-items: center; gap: 8px; width: 100%; text-align: left; }
@@ -1357,14 +1373,20 @@
               }
             }
             const attCount = Array.isArray(m.attachments) ? m.attachments.length : 0;
+            // Explanations sit behind the "!" so the menu itself is only choices.
+            const tips = [];
+            if (attCount) tips.push('将连同 ' + attCount + ' 个 Muse 生成的文件一起派发：文本文件内容会直接附上' + (t && t.isRemote ? '，其他文件只存在这台电脑上，远程读不到' : ''));
+            if (t && t.isRemote) tips.push('目标工作区在远程' + (t.pairedServer ? ' Orca（' + ((dc && dc.environment) || '查找中…') + '）' : '主机（' + (t.hostId || '') + '）') + '，对话和终端都在那台机器上运行');
+            if (dc && !dc.loading && dc.chats.length) tips.push('列表里是' + (dc.bot ? '「' + dc.bot + '」的' : '该工作区的') + '已有对话，点一下就派发过去；悬停可看最近回复');
             dispatchHtml =
               '<div class="dispatch-panel">' +
-              '<input class="search-input" id="dispatchNoteInput" placeholder="补充一句给 Orca 的要求（可留空）..." />' +
-              (attCount ? '<div class="dispatch-files">将连同 ' + attCount + ' 个 Muse 生成的文件一起派发（文本文件内容会直接附上）</div>' : '') +
-              (t && t.isRemote
-                ? '<div class="dispatch-files">目标工作区在远程' + (t.pairedServer ? ' Orca（' + esc((dc && dc.environment) || '查找中…') + '）' : '主机（' + esc(t.hostId || '') + '）') + '，对话和终端都在那台机器上运行</div>'
+              '<div class="dispatch-note"><input class="search-input" id="dispatchNoteInput" placeholder="补充一句给 Orca 的要求（可留空）..." />' +
+              (tips.length
+                ? '<span class="dispatch-tip"><button type="button" class="dispatch-tip-btn" aria-label="派发说明" aria-describedby="dispatchTipBody">!</button>' +
+                  '<span class="dispatch-tip-body" id="dispatchTipBody" role="tooltip">' + tips.map((x) => '<div>' + esc(x) + '</div>').join('') + '</span></span>'
                 : '') +
-              (existingRow ? '<div class="dispatch-files">派发到' + (dc && dc.bot ? '「' + esc(dc.bot) + '」的' : '') + '已有对话（悬停可看最近回复）</div>' + existingRow : '') +
+              '</div>' +
+              existingRow +
               (existingRow && chatBtn ? '<div class="dispatch-files">或开一个新对话</div>' : '') +
               '<div class="dispatch-row">' + (chatBtn || '') +
               (chatBtn && t && Array.isArray(t.agents) && t.agents.length
