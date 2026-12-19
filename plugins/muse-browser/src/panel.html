@@ -603,6 +603,11 @@
     }
     .dispatch-row { display: flex; flex-wrap: wrap; gap: 5px; }
     .dispatch-files { font-size: 11px; color: var(--muted-fg); }
+    .dispatch-chats { display: flex; flex-direction: column; gap: 4px; }
+    .dispatch-chats.open { max-height: 260px; overflow-y: auto; }
+    .dispatch-chat { display: flex; align-items: center; gap: 8px; width: 100%; text-align: left; }
+    .dispatch-chat .t { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .dispatch-chat .m { flex: none; font-weight: 400; color: var(--muted-fg); }
 
     /* Muse interactive cards: generated files and option pickers */
     .attach-list, .choice-list { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
@@ -831,6 +836,7 @@
         streamingText: '',
         dispatchMsgIdx: null,
         dispatchTargets: null,
+        dispatchChatsOpen: false, // the chat list past its first 3
         dispatchChats: null, // { loading, chats } for the open dispatch menu
         posters: new Map(), // mediaKey -> dataUrl
         posterPending: new Set(),
@@ -1258,6 +1264,22 @@
         return state.sending && state.sendKey !== null && state.sendKey === viewKey();
       }
 
+      // Redraws the open dispatch menu, keeping what was typed and picked in it.
+      function renderDispatchMenu() {
+        const note = document.getElementById('dispatchNoteInput');
+        const typed = note?.value || '';
+        const focused = Boolean(note) && document.activeElement === note;
+        const agent = document.getElementById('dispatchAgentSel')?.value;
+        renderMessages(false);
+        const next = document.getElementById('dispatchNoteInput');
+        if (next) {
+          next.value = typed;
+          if (focused) next.focus({ preventScroll: true });
+        }
+        const sel = document.getElementById('dispatchAgentSel');
+        if (sel && agent) sel.value = agent;
+      }
+
       function renderMessages(scrollToBottom) {
         renderStatus();
         if (!state.connected && !state.messages.length) {
@@ -1316,18 +1338,22 @@
               if (!dc || dc.loading) {
                 existingRow = '<div class="dispatch-row"><span class="msg-time">正在读取该工作区的对话…</span></div>';
               } else if (dc.chats.length) {
+                const shown = state.dispatchChatsOpen ? dc.chats : dc.chats.slice(0, 3);
                 existingRow =
-                  '<div class="dispatch-row">' +
-                  dc.chats.slice(0, 5).map((c, i) =>
-                    '<button class="mini-btn"' + (i === 0 ? ' style="border-color:var(--primary);"' : '') +
-                    ' title="' + esc(c.snippet || c.title || '') + '" data-send-existing="' + esc(c.id) + '" data-msg-idx="' + idx + '">→ ' +
-                    (i === 0 ? '当前对话：' : '') + esc(c.agent) + ' · ' + esc(formatAgo(c.updatedAt)) +
-                    (c.state === 'working' ? ' · 进行中' : '') +
-                    (c.snippet ? ' · ' + esc(c.snippet.slice(0, 18)) : '') + '</button>'
+                  '<div class="dispatch-chats' + (state.dispatchChatsOpen ? ' open' : '') + '">' +
+                  shown.map((c, i) =>
+                    '<button class="mini-btn dispatch-chat"' + (i === 0 ? ' style="border-color:var(--primary);"' : '') +
+                    ' title="' + esc(c.snippet || c.title || '') + '" data-send-existing="' + esc(c.id) + '" data-msg-idx="' + idx + '"><span class="t">→ ' +
+                    (i === 0 ? '当前对话：' : '') + esc(c.title || c.snippet || c.agent) + '</span><span class="m">' +
+                    esc([c.state === 'working' ? '进行中' : '', c.agent, formatAgo(c.updatedAt)].filter(Boolean).join(' · ')) + '</span></button>'
                   ).join('') +
-                  '</div>';
+                  '</div>' +
+                  (dc.chats.length > 3
+                    ? '<div class="dispatch-row"><button class="mini-btn" data-toggle-chats="1">' +
+                      (state.dispatchChatsOpen ? '收起 ▴' : '展开其余 ' + (dc.chats.length - 3) + ' 个对话 ▾') + '</button></div>'
+                    : '');
               } else {
-                existingRow = '<div class="dispatch-row"><span class="msg-time">该工作区还没有 Agent 对话，可派发到新对话</span></div>';
+                existingRow = '<div class="dispatch-row"><span class="msg-time">' + (dc.failed ? '没有读到该工作区的对话列表，请关掉菜单再试；仍可派发到新对话' : '该工作区还没有 Agent 对话，可派发到新对话') + '</span></div>';
               }
             }
             const attCount = Array.isArray(m.attachments) ? m.attachments.length : 0;
@@ -1338,7 +1364,7 @@
               (t && t.isRemote
                 ? '<div class="dispatch-files">目标工作区在远程' + (t.pairedServer ? ' Orca（' + esc((dc && dc.environment) || '查找中…') + '）' : '主机（' + esc(t.hostId || '') + '）') + '，对话和终端都在那台机器上运行</div>'
                 : '') +
-              (existingRow ? '<div class="dispatch-files">派发到已有对话（悬停可看最近回复）</div>' + existingRow : '') +
+              (existingRow ? '<div class="dispatch-files">派发到' + (dc && dc.bot ? '「' + esc(dc.bot) + '」的' : '') + '已有对话（悬停可看最近回复）</div>' + existingRow : '') +
               (existingRow && chatBtn ? '<div class="dispatch-files">或开一个新对话</div>' : '') +
               '<div class="dispatch-row">' + (chatBtn || '') +
               (chatBtn && t && Array.isArray(t.agents) && t.agents.length
@@ -2063,6 +2089,7 @@
           } else {
             state.dispatchMsgIdx = idx;
             state.dispatchChats = null;
+            state.dispatchChatsOpen = false;
             state.dispatchTargets = await req('muse.targets', {}).catch(() => null);
             const wsId = state.dispatchTargets?.workspaceId;
             if (wsId) {
@@ -2076,12 +2103,19 @@
                     chats: Array.isArray(r?.chats) ? r.chats : [],
                     terminals: Array.isArray(r?.terminals) ? r.terminals : [],
                     environment: r?.environment || null,
+                    bot: r?.bot || null,
+                    failed: !r || Boolean(r.failed),
                   };
-                  if (state.dispatchMsgIdx === idx) renderMessages(false);
+                  if (state.dispatchMsgIdx === idx) renderDispatchMenu();
                 });
             }
           }
           renderMessages(false);
+          return;
+        }
+        if (e.target.closest('[data-toggle-chats]')) {
+          state.dispatchChatsOpen = !state.dispatchChatsOpen;
+          renderDispatchMenu();
           return;
         }
         const sendExisting = e.target.closest('[data-send-existing]');

@@ -107,6 +107,8 @@ export interface DispatchChat {
   state: string
   snippet: string
   updatedAt: number
+  /** A scheduled automation's run in a bot: listed after the real chats. */
+  automation?: boolean
 }
 
 export interface OrcaDispatchTargets {
@@ -241,7 +243,7 @@ declare module 'orca' {
     }
     'muse.chats': {
       input: { workspaceId: string }
-      output: { chats: DispatchChat[]; environment: string | null; terminals?: { id: string; title: string; agent: string }[] }
+      output: { chats: DispatchChat[]; environment: string | null; bot?: string | null; failed?: boolean; terminals?: { id: string; title: string; agent: string }[] }
     }
     'muse.dispatch': {
       input: {

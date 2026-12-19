@@ -15,3 +15,4 @@
 - **派发到已配对的远程 Orca（`v0.8.5`）**：当前工作区在另一台已配对的 Orca 服务器上（如 Mac，`orca environment list` 中可见）时，自动找到它所在的服务器，用 `orca agent launch --environment` 在那台机器上启动 Agent，不再报 “no workspace has this id”。
 - **派发到已有对话或新对话（`v0.8.6`）**：「派发给 Orca」菜单列出目标工作区里已打开的 Agent 对话（最近活跃的一个标为「当前对话」），可直接发进去（`orca agent send`，已配对的远程 Orca 上同样可用）；也可以像以前一样开一个新对话。
 - **远程 Orca 的终端（`v0.8.7`）**：目标工作区在已配对的远程 Orca（如 Mac）上时，派发菜单列出那台机器上的终端，内容用 `orca terminal send --environment` 发过去。
+- **bot 的对话列表（`v0.8.9`）**：目标工作区是 bot 时，派发菜单用 `orca bot chats` 列出它自己的对话和标题，先显示最近 3 个，其余点开；定时任务的运行记录排在最后。

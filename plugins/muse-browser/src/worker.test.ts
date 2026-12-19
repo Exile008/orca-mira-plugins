@@ -543,6 +543,59 @@ test('muse.chats lists the open chats newest first and muse.dispatch existing se
   assert.equal(bad.ok, false)
 })
 
+test("a bot's own chat list is offered with its titles, automation runs last, and an unopened chat is opened before sending", async () => {
+  const cliCalls: string[][] = []
+  const botWs = 'folder:bot-home'
+  const orcaCli: OrcaCliRunner = async (args) => {
+    cliCalls.push(args)
+    const ok = (result: any) => ({ ok: true, data: { ok: true, result } })
+    if (args[0] === 'environment') return ok({ environments: [{ id: 'env-off', name: 'off' }, { id: 'env-mac', name: 'mac' }] })
+    if (args[0] === 'worktree') {
+      // The other server never answers: it must not hold the list up.
+      if (args.includes('env-off')) return new Promise(() => {})
+      return ok({ worktree: { id: botWs, displayName: '山中王' }, botOwned: true })
+    }
+    if (args[0] === 'agent' && args[1] === 'list') return ok({ agents: [{ orcaSessionId: 'chat-home', kind: 'chat', agent: 'claude', state: 'working', title: '山中王', updatedAt: 300 }] })
+    if (args[0] === 'bot' && args[1] === 'chats' && args[2] !== 'open') {
+      return ok({ bot: '山中王', chats: [
+        { id: 'chat-run', title: '每小时巡检 run 234', lastActivityAt: 900, lastSaid: 'ok' },
+        { id: 'chat-home', title: 'Home', home: true, lastActivityAt: 300, lastSaid: '好的' },
+        { id: 'chat-plan', title: '发布流程', lastActivityAt: 500, lastSaid: '看完文档', lastAsked: 'Bearer secret-token' },
+        { id: 'chat-blank', title: null, lastActivityAt: 800, lastSaid: null },
+        { id: 'chat-closed', title: '旧对话', lastActivityAt: 850, lastSaid: 'x', closed: true },
+      ] })
+    }
+    return ok({})
+  }
+  const host = mockHost({ results: {
+    'statusBar.update': { ok: true },
+    'workspace.readContext': { workspaceId: botWs, branch: '', displayName: '山中王', terminals: [] },
+    'workspace.list': { workspaces: [], truncated: false },
+    'agents.list': { agents: [] },
+  } })
+  const worker = await mountWorker({
+    default(orca: OrcaWorkerApi) {
+      registerWorkerHandlers(orca, { bridge: createFakeBridge(), orcaCli, writeMcpPointer: false, configDir: TEST_CONFIG_DIR })
+    },
+  }, { host })
+
+  const listed: any = await worker.request('muse.chats', { workspaceId: botWs })
+  assert.equal(listed.bot, '山中王')
+  assert.deepEqual(listed.chats.map((c: any) => c.id), ['chat-plan', 'chat-home', 'chat-run'])
+  assert.deepEqual(listed.chats.map((c: any) => c.title), ['发布流程', '主对话（Home）', '每小时巡检 run 234'])
+  assert.equal(listed.chats[1].state, 'working')
+  assert.equal(JSON.stringify(listed).includes('secret-token'), false, 'what the user asked the bot is not shown')
+
+  cliCalls.length = 0
+  await worker.request('muse.dispatch', { text: '方案', mode: 'existing', chatId: 'chat-plan', workspaceId: botWs })
+  assert.deepEqual(cliCalls.map((c) => c.slice(0, 3).join(' ')), ['bot chats open', 'agent send --environment'])
+  assert.deepEqual(cliCalls[0].slice(3), ['chat-plan', '--bot', '山中王', '--environment', 'env-mac', '--json'])
+
+  cliCalls.length = 0
+  await worker.request('muse.dispatch', { text: '方案', mode: 'existing', chatId: 'chat-home', workspaceId: botWs })
+  assert.equal(cliCalls.some((c) => c[0] === 'bot'), false, 'a chat with an open tab is sent to directly')
+})
+
 test('terminals of a workspace on a paired Orca server are listed and written to on that server', async () => {
   const cliCalls: string[][] = []
   const macWs = 'repo-mac::/Users/me/app'

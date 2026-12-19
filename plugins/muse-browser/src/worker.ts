@@ -854,61 +854,110 @@ export function registerWorkerHandlers(orca: OrcaWorkerApi, options: WorkerOptio
   // A workspace on a paired Orca server (`orca environment list`, e.g. a Mac)
   // has that server's id: neither this Orca's host API nor the local CLI knows
   // it. Ask each saved server, all at once, which one has it.
-  const workspaceEnvironments = new Map<string, { id: string; name: string }>()
-  async function findWorkspaceEnvironment(workspaceId: string): Promise<{ id: string; name: string } | null> {
+  // The first server that has it wins, so one that is offline costs no wait.
+  type WorkspaceEnvironment = { id: string; name: string; bot: string | null }
+  const workspaceEnvironments = new Map<string, WorkspaceEnvironment>()
+  async function findWorkspaceEnvironment(workspaceId: string): Promise<WorkspaceEnvironment | null> {
     const known = workspaceEnvironments.get(workspaceId)
     if (known) return known
     const list = await orcaCli(['environment', 'list', '--json'], 8000).catch(() => null)
     const envs: any[] = list?.ok && Array.isArray(list.data?.result?.environments) ? list.data.result.environments : []
     const selector = worktreeSelector(workspaceId)
-    const hits = await Promise.all(
+    const found = await Promise.any(
       envs
         .filter((e) => typeof e?.id === 'string' && e.id)
         .slice(0, 8)
-        .map(async (e) => {
-          const res = await orcaCli(['worktree', 'show', '--environment', e.id, '--worktree', selector, '--json'], 15000).catch(() => null)
-          return res?.ok && res.data?.result?.worktree ? { id: String(e.id), name: String(e.name || e.id) } : null
+        .map(async (e): Promise<WorkspaceEnvironment> => {
+          const res = await orcaCli(['worktree', 'show', '--environment', e.id, '--worktree', selector, '--json'], 15000)
+          if (!res.ok || !res.data?.result?.worktree) throw new Error('not here')
+          return { id: String(e.id), name: String(e.name || e.id), bot: botName(res.data.result) }
         })
-    )
-    const found = hits.find(Boolean) || null
+    ).catch(() => null)
     if (found) workspaceEnvironments.set(workspaceId, found)
     return found
   }
 
-  // Agent chats already open in a workspace, newest first: the first one is
-  // what the user was last talking to there ("当前对话").
-  orca.panels.handle('muse.chats', async ({ workspaceId }: any): Promise<{ chats: DispatchChat[]; environment: string | null; terminals?: { id: string; title: string; agent: string }[] }> => {
+  // A bot's home is a folder workspace Orca marks `botOwned`, named after the bot.
+  function botName(shown: any): string | null {
+    const wt = shown?.worktree
+    const name = String(wt?.displayName || '')
+    return name && (shown?.botOwned === true || wt?.botOwned === true) ? name : null
+  }
+
+  // Bot chats with no open tab: one is reopened before a message goes to it.
+  const unopenedBotChats = new Map<string, string>()
+
+  // Chats in a workspace, newest first: the first one is what the user was last
+  // talking to there ("当前对话"). A bot's come from `orca bot chats`, with the
+  // titles its own chat list shows; `agent list` names them all after the bot
+  // and leaves out the ones with no open tab.
+  orca.panels.handle('muse.chats', async ({ workspaceId }: any): Promise<{ chats: DispatchChat[]; environment: string | null; bot?: string | null; failed?: boolean; terminals?: { id: string; title: string; agent: string }[] }> => {
     const id = typeof workspaceId === 'string' ? workspaceId : ''
     if (!id) return { chats: [], environment: null }
     const ws = await findWorkspace(id)
     const env = ws ? null : await findWorkspaceEnvironment(id)
-    const where = [...(env ? ['--environment', env.id] : []), '--worktree', worktreeSelector(id)]
+    const on = env ? ['--environment', env.id] : []
+    const where = [...on, '--worktree', worktreeSelector(id)]
+    const readBotChats = async (): Promise<{ bot: string; rows: any[] } | null> => {
+      let bot = env?.bot || null
+      if (!env && id.startsWith('folder:')) {
+        const shown = await orcaCli(['worktree', 'show', ...where, '--json'], 8000).catch(() => null)
+        bot = shown?.ok ? botName(shown.data?.result) : null
+      }
+      if (!bot) return null
+      const res = await orcaCli(['bot', 'chats', '--bot', bot, ...on, '--json'], 15000).catch(() => null)
+      return res?.ok && Array.isArray(res.data?.result?.chats) ? { bot, rows: res.data.result.chats } : null
+    }
     // This Orca's host API only sees its own terminals: a paired server's
     // are listed by the CLI, on that server.
-    const [res, termRes] = await Promise.all([
+    const [res, termRes, botChats] = await Promise.all([
       orcaCli(['agent', 'list', ...where, '--json'], 15000).catch(() => null),
       env ? orcaCli(['terminal', 'list', ...where, '--limit', '20', '--json'], 15000).catch(() => null) : Promise.resolve(null),
+      readBotChats(),
     ])
+    const oneLine = (v: any, max: number) => String(v || '').replace(/\s+/g, ' ').trim().slice(0, max)
     const agents: any[] = res?.ok && Array.isArray(res.data?.result?.agents) ? res.data.result.agents : []
-    const chats = agents
-      .filter((a) => a?.kind === 'chat' && typeof a.orcaSessionId === 'string' && a.orcaSessionId)
-      .sort((a, b) => (Number(b.updatedAt) || 0) - (Number(a.updatedAt) || 0))
-      .slice(0, 6)
-      .map((a) => ({
-        id: String(a.orcaSessionId),
-        agent: String(a.agent || 'agent'),
-        title: String(a.title || a.workspace || '').slice(0, 60),
-        state: String(a.state || ''),
-        snippet: String(a.lastAssistantMessage || '').replace(/\s+/g, ' ').trim().slice(0, 60),
-        updatedAt: Number(a.updatedAt) || 0,
-      }))
-    if (!env) return { chats, environment: null }
+    const open = agents.filter((a) => a?.kind === 'chat' && typeof a.orcaSessionId === 'string' && a.orcaSessionId)
+    let chats: DispatchChat[] = open.map((a) => ({
+      id: String(a.orcaSessionId),
+      agent: String(a.agent || 'agent'),
+      title: oneLine(a.title || a.workspace, 60),
+      state: String(a.state || ''),
+      snippet: oneLine(a.lastAssistantMessage, 60),
+      updatedAt: Number(a.updatedAt) || 0,
+    }))
+    if (botChats) {
+      const openById = new Map(chats.map((c) => [c.id, c]))
+      chats = botChats.rows
+        // Closed chats take no messages; one with no title and no words is a blank tab.
+        .filter((c) => typeof c?.id === 'string' && c.id && !c.closed && (c.title || c.lastSaid || openById.has(c.id)))
+        .map((c) => {
+          const live = openById.get(c.id)
+          if (res?.ok && !live) unopenedBotChats.set(c.id, botChats.bot)
+          else unopenedBotChats.delete(c.id)
+          const title = oneLine(c.title, 60)
+          return {
+            id: String(c.id),
+            agent: live?.agent || '',
+            title: c.home ? '主对话（Home）' : title || '未命名对话',
+            state: live?.state || '',
+            snippet: oneLine(c.lastSaid, 60) || live?.snippet || '',
+            updatedAt: Number(c.lastActivityAt) || live?.updatedAt || 0,
+            automation: / run \d+$/.test(title),
+          }
+        })
+    }
+    chats = chats
+      .sort((a, b) => Number(Boolean(a.automation)) - Number(Boolean(b.automation)) || b.updatedAt - a.updatedAt)
+      .slice(0, 30)
+    const base = { chats, environment: env?.name || null, bot: botChats?.bot || null, failed: !res?.ok && !botChats }
+    if (!env) return base
     const rows: any[] = termRes?.ok && Array.isArray(termRes.data?.result?.terminals) ? termRes.data.result.terminals : []
     const terminals = rows
       .filter((t) => typeof t?.handle === 'string' && t.handle && t.handle.length <= 1024)
       .slice(0, 8)
       .map((t) => ({ id: String(t.handle), title: String(t.title || t.paneTitle || 'Terminal').slice(0, 60), agent: 'terminal' }))
-    return { chats, environment: env.name, terminals }
+    return { ...base, terminals }
   })
 
   // Pulls each Muse file into <Downloads>/Muse (the same folder muse_read_file
@@ -1003,6 +1052,12 @@ export function registerWorkerHandlers(orca: OrcaWorkerApi, options: WorkerOptio
         if (!/^[0-9a-z-]{8,80}$/i.test(sessionId)) return { ok: false, error: '没有选中要派发的对话' }
         const body = remote ? clipPrompt(prompt, LOCAL_PROMPT_MAX, 'Muse 对话原文') : prompt
         if (remote && prompt.length > LOCAL_PROMPT_MAX) notes.push(`内容超过 ${LOCAL_PROMPT_MAX} 字已截断`)
+        const unopenedIn = unopenedBotChats.get(sessionId)
+        if (unopenedIn) {
+          // If it cannot be opened, the send below says why.
+          const opened = await orcaCli(['bot', 'chats', 'open', sessionId, '--bot', unopenedIn, ...(env ? ['--environment', env.id] : []), '--json'], 20000)
+          if (opened.ok) unopenedBotChats.delete(sessionId)
+        }
         const res = await orcaCli(
           ['agent', 'send', ...(env ? ['--environment', env.id] : []), `orca_session_id:${sessionId}`, '--text', body, '--json'],
           30000
